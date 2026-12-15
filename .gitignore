@@ -13,6 +13,19 @@ __pycache__/
 # Environment variables and secrets
 .env
 .env.*
+.streamlit/secrets.toml
+credentials.json
+secrets.json
+*.pem
+*.key
+
+# Ignore PDFs everywhere except the five approved synthetic samples
+*.[pP][dD][fF]
+!/data/samples/annual_report.pdf
+!/data/samples/business_plan.pdf
+!/data/samples/due_diligence_report.pdf
+!/data/samples/investment_memo.pdf
+!/data/samples/pitch_deck.pdf
 
 # Private document data
 data/raw/*
