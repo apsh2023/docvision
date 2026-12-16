@@ -1,5 +1,102 @@
 # DocVision retrieval evaluation
 
+## Task 12 — Business interface refinement
+
+The automatic Overview calls summary once per prepared session. Key information remains an explicit,
+focused search. Switching tabs reuses the result. The application never automatically substitutes
+a different analysis after a failure. New uploads and manual reclassification start fresh sessions.
+
+### Annual report diagnostics
+
+Single local runs in seconds. Timed the existing Python calls with a monotonic clock. The Agent B
+column excludes the nested Ragas time. No prompts, score rules or model settings changed.
+
+| Path | Prepare | Agent A | Python checks | Other Agent B work | Ragas | Analysis total | Selected / original |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original key information | 22.20 | 16.589 | 0.002 | 17.108 | 52.968 | 86.67 | 5 / 6 |
+| Automatic overview path | 9.39 | 18.743 | 0.003 | 21.652 | 33.693 | 74.09 | 6 / 6 |
+
+The first run spent 6.22 s parsing and 15.98 s classifying. The second spent 6.23 s parsing
+and 3.15 s classifying. The user's earlier observation was 21.2 s preparation and 110.04 s
+extraction, with faithfulness 1.0000 and relevancy 0.4501. The original instrumented extraction
+returned 1.0000 and 0.4355. In Chrome after the redesign, preparation took 18.08 s, overview
+62.61 s (1.0000 / 0.3930), and requested extraction 56.57 s (1.0000 / 0.4419).
+Model warmth, load and output variability confound comparisons. No speedup is established.
+The reliable saving is avoiding repeated inference on ordinary reruns.
+
+Key information takes the union of three top-three hybrid searches. A single limited search can
+trigger a coverage warning even if the union covers more. Summary considers all eligible chunks
+in batches, selecting up to five passages per batch. It can still omit important facts.
+Agent B also marks coverage limited for filtering or analysis warnings.
+Ragas Answer Relevancy uses one reverse-generated question and embedding cosine similarity to the
+task. Broad requests are a weak match for specific generated questions. This is not a completeness
+measure. The original evidence and all verification thresholds are unchanged.
+
+### Live Streamlit checks
+
+Streamlit AppTest with real models and the five synthetic files. All five types were detected correctly.
+
+| Document | Prepare s | Overview s | Result | Cached rerun s |
+| --- | ---: | ---: | --- | ---: |
+| Annual report | 8.33 | 24.78 | 7 supported findings | 0.066 |
+| Business plan | 11.42 | 43.84 | Review context exceeded, withheld | 0.033 |
+| Due diligence | 8.68 | 48.02 | 6 supported findings | 0.065 |
+| Investment memo | 7.88 | 52.08 | 6 supported findings | 0.072 |
+| Pitch deck | 11.34 | 36.18 | Review and faithfulness context exceeded, withheld | 0.064 |
+
+The 3,300-byte review input includes the task, selected passages and claims. Automatic review can
+exceed this limit. No evidence is silently discarded to fit. A focused question remains available.
+Chrome's annual operating-profit question produced invalid missing-information output after 37.10 s.
+No answer was displayed. Header text appeared because sentence selection joined several lines
+before the first punctuation. The display now separates recognized mastheads and retains notices
+and original source quotes. Only unambiguous historical statements qualify for cards. Charts
+require distinct years, a matching metric, currency and scale. The live annual output had no
+qualifying time series. Chart behaviour was tested with controlled responses.
+
+Final regression run: 398 passed in 76.64 s, including 20 interface tests. One upstream deprecation warning.
+Browser captures show the running interface before minor adjustments to topic grouping and labels.
+
+[Home](screenshots/business-home.png) · [Overview](screenshots/business-overview.png) ·
+[Evidence](screenshots/business-evidence.png) · [Key information](screenshots/business-key.png) ·
+[Withheld question](screenshots/business-question.png)
+
+A separate [cash question](screenshots/business-cash.png) passed Python checks and scored
+1.0000 / 0.8458 but the local reviewer returned a ValueError. The answer was withheld after 41.45 s.
+
+## Task 12 — Streamlit application
+
+Run `.\.venv\Scripts\python.exe -m streamlit run app.py` from the repository root with Ollama running.
+The server binds to loopback. Each browser session owns its pipeline. Uploads use a temporary
+local file during preparation, removed on normal completion or handled failure. No export is requested.
+
+### Browser checks
+
+Headless Chrome exercised the running Streamlit server with the synthetic two-page Juniper Loom
+memo, local Ollama and the existing pipeline. Times are individual backend measurements, including
+some overlapping runs, not controlled latency benchmarks. Preparation took 3.4–17.2 seconds.
+
+| Interaction | Observed outcome | Seconds | Screenshot |
+| --- | --- | ---: | --- |
+| Upload | Investment memorandum, two pages | — | [Workspace](screenshots/workspace.png) |
+| Year-end cash, first run | Review ValueError, answer withheld despite passing source checks and Ragas scores of 1.0000 and 0.8160 | 46.46 | [Evaluation failure](screenshots/answer.png) |
+| Year-end cash, separate session | Verified GBP 410 thousand on page 2 | 55.79 | [Source](screenshots/review.png) |
+| Largest licensee share and name | Verified partial, 38% on page 2, name unresolved | 63.57 | [Partial](screenshots/partial.png) |
+| Lender identity | Abstained, both metrics inapplicable | 2.74 | [Missing evidence](screenshots/missing.png) |
+| Summary | Verified eight references across both pages, faithfulness 1.0000, relevancy 0.5786 | 43.97 | [Summary](screenshots/summary.png) |
+| Key information | Verified six references across both pages, faithfulness 1.0000, relevancy 0.6088 | 44.29 | [Extraction](screenshots/key.png) |
+
+The first same-name PDF switch cleared results but retained controls in Chrome. After scoping
+widgets to the preparation session, switching to the four-page synthetic upload reset the draft,
+mode and classification. Automatic classification returned unknown. A manual business plan
+selection was applied in 0.4 seconds as a UI test, without assessing classification accuracy.
+Screenshots capture the live runs before the final widget reset and wording adjustments.
+
+The final regression run passed 390 tests in 50.99 seconds, including 12 interface tests. One upstream LangChain community deprecation warning remains.
+Streamlit AppTest covers reruns, isolation, removal, invalid PDFs, classification changes,
+source display, missing scores and withheld outcomes. Most UI tests use a controlled pipeline.
+Live review varied across runs. A passing citation check alone cannot release an answer.
+Temporary files may survive abrupt termination. The browser checks were desktop-only.
+
 ## Task 11 — Single-pass collaborative pipeline
 
 Use one `src.pipeline.DocumentPipeline` per user session. Call
