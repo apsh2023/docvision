@@ -110,7 +110,8 @@ class DocumentPipeline:
             raise StorageError("No matching active document.")
         return export_document(self._active.document, format)
 
-    def analyze(self, *, session_id: str, mode: str = "summary", question: str = "") -> dict:
+    def analyze(self, *, session_id: str, mode: str = "summary", question: str = "",
+                diagnostics: bool = False) -> dict:
         """One analysis, validation and review. Withhold failed candidates and raw prompts."""
         start = perf_counter()
         result = {
@@ -133,12 +134,20 @@ class DocumentPipeline:
         result["metadata"] = deepcopy(self._metadata)
         result["warnings"] = self._metadata["warnings"].copy()
         document = self._active.document
+        trace = None
+        if diagnostics and mode == "question":
+            trace = {"searches": [], "unverified_candidates": {}}
+            result["diagnostics"] = trace
         stage = "inference"
         try:
             candidate = analyze_document(document, mode=mode, question=question,
-                                         session_id=session_id, prepared=self._active)
+                                         session_id=session_id, prepared=self._active,
+                                         diagnostics=trace["searches"] if trace is not None else None)
             if isinstance(candidate, dict) and candidate.get("status") == "error":
                 return finish("error", "inference_failed", candidate.get("error"))
+            if trace is not None and isinstance(candidate, dict):
+                trace["candidate_status"] = candidate.get("status")
+                trace["unverified_candidates"] = dict(enumerate(candidate.get("claims") or [], 1))
             stage = "validation"
             validation = validate_response(document, candidate, session_id=session_id)
             result["validation"] = validation

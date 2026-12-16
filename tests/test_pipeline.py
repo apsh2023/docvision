@@ -237,3 +237,40 @@ def test_missing_or_unreadable_document(app):
     failure = app.prepare("doc")
     assert failure["status"] == "error" and failure["stage"] == "processing"
     llm_service.generate_json.assert_not_called()
+
+
+def test_question_trace_is_opt_in_and_does_not_release_rejected_content(app):
+    token = app.prepare("doc")["session_id"]
+    assert "diagnostics" not in ask(app, token)
+    llm_service.generate_json.side_effect = [
+        {"passage_ids": [99], "missing_information": []},
+        {"passage_ids": [1, 2], "missing_information": []},
+        {"supported": [1], "gap_found": False},
+    ]
+    result = app.analyze(session_id=token, mode="question", question="Cash?", diagnostics=True)
+    withheld(result, "unsupported")
+    trace = result["diagnostics"]
+    search, = trace["searches"]
+    assert [a["selection_status"] for a in search["attempts"]] == ["invalid passage IDs", "selected"]
+    assert search["attempts"][1]["passage_ids"] == [1, 2]
+    assert trace["unverified_candidates"][2]["sources"][0] == search["passages"][2]
+    assert search["hits"][1]["chunk_id"] == search["passages"][2]["chunk_id"]
+    assert result["validation"]["sources_checked"] == 2
+    assert result["evaluation"]["flagged_claims"] == [2]
+    assert "diagnostics" not in app.analyze(session_id="wrong", mode="question",
+                                             question="Cash?", diagnostics=True)
+
+
+def test_trace_records_conflict_without_altering_retry(app):
+    token = app.prepare("doc")["session_id"]
+    llm_service.generate_json.side_effect = [
+        {"passage_ids": [1], "missing_information": ["Cash?"]},
+        {"passage_ids": [1], "missing_information": []},
+        {"supported": [1], "gap_found": False},
+    ]
+    result = app.analyze(session_id=token, mode="question", question="Cash?", diagnostics=True)
+    assert result["verified"]
+    attempts = result["diagnostics"]["searches"][0]["attempts"]
+    assert attempts[0]["selection_status"].startswith("conflicting")
+    assert attempts[1]["attempt"] == "selection retry"
+    assert result["diagnostics"]["candidate_status"] == "answered"

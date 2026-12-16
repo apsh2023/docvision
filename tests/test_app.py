@@ -150,3 +150,20 @@ def test_comparable_chart_only(workspace, currency, expected):
         dict(text=q, sources=[dict(page_number=1, quote=q)]) for q in quotes]
     upload(ui, b"comparison")
     assert len(ui.get("vega_lite_chart")) == expected
+
+
+def test_question_diagnostics_are_optional_and_clearable(workspace):
+    ui, backend = workspace
+    ui.segmented_control[0].set_value("Ask about this company").run()
+    assert not ui.checkbox[0].value
+    ui.checkbox[0].check().run()
+    backend.analyze.return_value = dict(backend.analyze.return_value, verified=False,
+                                        verification_status="unsupported", diagnostics={"searches": []})
+    ask(ui)
+    assert backend.analyze.call_args.kwargs["diagnostics"]
+    assert any("Unverified diagnostic" in item.value for item in ui.warning)
+    assert not ui.code
+    ui.checkbox[0].uncheck().run()
+    assert "diagnostics" not in ui.session_state.results["question"][0]
+    assert not ui.json
+    assert backend.analyze.call_count == 2

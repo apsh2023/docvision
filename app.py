@@ -232,6 +232,16 @@ def show_result(result: dict, question: str) -> None:
     messages([w for w in result["warnings"] if w not in st.session_state.info["warnings"]],
              "Review notes")
     evaluation_details(result)
+    if "diagnostics" in result:
+        with st.expander("Question trace · Unverified candidates"):
+            st.warning("Unverified diagnostic content only. Rejected claims are not answers.")
+            st.caption("Passage IDs restart per search. Claim IDs refer to the final candidate list.")
+            st.json(result["diagnostics"], expanded=2)
+            review = result["evaluation"] or {}
+            st.json({"rejected_claim_ids": review.get("flagged_claims"),
+                     "review_feedback": review.get("feedback"),
+                     "python_validation": result["validation"], "agent_b": result["evaluation"],
+                     "final_decision": result["verification_status"], "released": result["verified"]})
 
 
 def workspace() -> None:
@@ -245,7 +255,16 @@ def workspace() -> None:
                                   key="view_" + sid, label_visibility="collapsed")
     mode = choices.get(choice, "summary")
     question = ""
+    options = {}
     if mode == "question":
+        with st.expander("Question diagnostics · Optional"):
+            enabled = st.checkbox("Capture details for the next question", key="trace_" + sid)
+            st.caption("Session only. Turning this off clears the captured details.")
+            previous = state.results.get(mode)
+            if enabled:
+                options["diagnostics"] = True
+            elif previous:
+                previous[0].pop("diagnostics", None)
         with st.form("ask_" + sid):
             question = st.text_input("Ask about this company", key="question_" + sid,
                                      placeholder="Enter a question about this document").strip()
@@ -267,7 +286,7 @@ def workspace() -> None:
     if run:
         with st.spinner("Reviewing the document and checking citations. This can take a few minutes…",
                         show_time=True):
-            result = state.pipeline.analyze(session_id=sid, mode=mode, question=question)
+            result = state.pipeline.analyze(session_id=sid, mode=mode, question=question, **options)
             state.results[mode] = (result, question)
     if mode in state.results:
         show_result(*state.results[mode])

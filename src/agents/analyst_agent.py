@@ -40,9 +40,32 @@ def _passages(chunks: list[dict]) -> dict:
     return dict(enumerate(pairs, 1))
 
 
-def _select(system: str, payload: dict, warnings: list, *, overview: bool = False) -> dict:
+def _select(system: str, payload: dict, warnings: list, *, overview: bool = False,
+            trace: dict | None = None) -> dict:
     """One bounded retry on bad local IDs or a contradictory single-item response."""
-    reply = _ask(system, payload)
+    def request(prompt: str, data: dict, reason: str) -> dict:
+        if trace is None:
+            return _ask(prompt, data)
+        attempt = {"attempt": reason, "selection_status": "request failed"}
+        trace["attempts"].append(attempt)
+        response = _ask(prompt, data)
+        ids = response.get("passage_ids")
+        gaps = response.get("missing_information")
+        attempt.update(passage_ids=ids, missing_information=gaps)
+        if not isinstance(ids, list) or not isinstance(gaps, list):
+            status = "legacy or malformed response"
+        elif any(type(i) is not int or i not in data["passages"] for i in ids):
+            status = "invalid passage IDs"
+        elif ids and gaps == [data.get("question")]:
+            status = "conflicting selection and missing question"
+        elif ids:
+            status = "partial selection" if gaps else "selected"
+        else:
+            status = "abstained" if gaps else "empty response"
+        attempt["selection_status"] = status
+        return response
+
+    reply = request(system, payload, "original")
     ids = reply.get("passage_ids")
     if not overview and "passage_ids" not in reply:
         return reply
@@ -59,9 +82,9 @@ def _select(system: str, payload: dict, warnings: list, *, overview: bool = Fals
         if matches:
             warnings.append("Rechecked an abstention against matching passages.")
             subset = {i: valid[i] for i in matches}
-            checked = _ask(system + "\nReview these excerpts for explicit support. "
+            checked = request(system + "\nReview these excerpts for explicit support. "
                            "If they only mention the topic, keep the question unanswered.",
-                           {**payload, "passages": subset})
+                           {**payload, "passages": subset}, "abstention recheck")
             chosen = checked.get("passage_ids")
             # JSON object keys are strings. Accept exact echoed subset keys only.
             keys = {str(i): i for i in subset}
@@ -74,7 +97,7 @@ def _select(system: str, payload: dict, warnings: list, *, overview: bool = Fals
         warnings.append("Rechecked invalid passage IDs or conflicting answer status.")
         instruction = (f"\nCheck again. Only integer IDs 1 through {len(valid)} exist. "
                        "Do not mark an answered item missing. If unsupported select nothing.")
-        return _ask(system + instruction, payload)
+        return request(system + instruction, payload, "selection retry")
     return reply
 
 
@@ -90,13 +113,15 @@ def _label(chunk: dict, quote: str) -> str:
 
 
 def _question(system: str, question: str, chunks: list[dict],
-              warnings: list, previous: str = "") -> tuple[list, list]:
+              warnings: list, previous: str = "", trace: dict | None = None) -> tuple[list, list]:
     passages = _passages(chunks)
     evidence = {key: _label(*value) for key, value in passages.items()}
     payload = {"question": question, "passages": evidence}
     if previous:
         payload["previous_question_for_context_only"] = previous
-    reply = _select(system, payload, warnings)
+    if trace is not None:
+        trace["passages"] = {i: source(chunk, part) for i, (chunk, part) in passages.items()}
+    reply = _select(system, payload, warnings, trace=trace)
     selections = reply.get("passage_ids", reply.get("claims"))
     missing = reply.get("missing_information")
     if not isinstance(selections, list) or not isinstance(missing, list) or not (selections or missing):
@@ -229,7 +254,8 @@ class PreparedEvidence:
 
 
 def analyze_document(document: dict, *, mode: str = "summary", question: str = "",
-                     session_id: str | None = None, prepared: PreparedEvidence | None = None) -> dict:
+                     session_id: str | None = None, prepared: PreparedEvidence | None = None,
+                     diagnostics: list | None = None) -> dict:
     """Reuse only the active upload's evidence. Standalone calls retain no indexes."""
     if mode not in ("summary", "key_information", "question"):
         return _error("Unsupported analysis mode.")
@@ -279,7 +305,11 @@ def analyze_document(document: dict, *, mode: str = "summary", question: str = "
                 for h in hits
             ]})
             if mode == "question":
-                found, gaps = _question(system, query, evidence, warnings, previous)
+                trace = None
+                if diagnostics is not None:
+                    trace = {"hits": searches[-1]["hits"], "attempts": []}
+                    diagnostics.append(trace)
+                found, gaps = _question(system, query, evidence, warnings, previous, trace)
                 claims.extend(c for c in found if c not in claims)
                 missing.extend(gaps)
         if mode != "question":
