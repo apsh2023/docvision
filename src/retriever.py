@@ -170,3 +170,52 @@ class BM25Index(_ChunkIndex):
         self._lengths.clear()
         self._idf.clear()
         self._average = 0.0
+
+
+def reciprocal_rank_fusion(
+    semantic: list[dict], bm25: list[dict], *, session_id: str, document_id: str,
+    k: int = 60, top_k: int = 3,
+) -> list[dict]:
+    """Fuse one query's rankings within an upload. Each list contributes its best rank per ID."""
+    if type(k) is not int or k < 1 or type(top_k) is not int or top_k < 1:
+        raise RetrievalError("k and top_k must be positive integers.")
+    if not all(isinstance(value, str) and value.strip() for value in (session_id, document_id)):
+        raise RetrievalError("An active session and document are required.")
+
+    candidates = {}
+    for field, results in (("semantic_rank", semantic), ("bm25_rank", bm25)):
+        if not isinstance(results, list):
+            raise RetrievalError("Expected a ranked result list.")
+        for hit in results:
+            if not isinstance(hit, dict) or not isinstance(hit.get("chunk"), dict):
+                raise RetrievalError("Invalid retrieval result.")
+            chunk, rank = hit["chunk"], hit.get("rank")
+            if chunk.get("session_id") != session_id or chunk.get("document_id") != document_id:
+                raise RetrievalError("Result belongs to another document or session.")
+            chunk_id = chunk.get("chunk_id")
+            if not isinstance(chunk_id, str) or not chunk_id.strip() or type(rank) is not int or rank < 1:
+                raise RetrievalError("Expected a chunk ID and a positive one-based rank.")
+            if chunk_id not in candidates:
+                candidates[chunk_id] = {"chunk": chunk, "semantic_rank": None, "bm25_rank": None}
+            entry = candidates[chunk_id]
+            if entry["chunk"] != chunk:
+                raise RetrievalError("Conflicting source data for the same chunk ID.")
+            if entry[field] is None or rank < entry[field]:
+                entry[field] = rank
+
+    for entry in candidates.values():
+        entry["score"] = sum(
+            1 / (k + rank) for rank in (entry["semantic_rank"], entry["bm25_rank"])
+            if rank is not None
+        )
+
+    def sort_key(entry: dict) -> tuple:
+        chunk = entry["chunk"]
+        return (-entry["score"], chunk.get("page_number", 0),
+                chunk.get("start_offset", 0), chunk["chunk_id"])
+
+    ordered = sorted(candidates.values(), key=sort_key)
+    return [
+        {"rank": rank, **deepcopy(entry)}
+        for rank, entry in enumerate(ordered[:top_k], 1)
+    ]
