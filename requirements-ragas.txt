@@ -1,0 +1,2 @@
+# Optional Agent B metrics. Install alongside the core environment.
+ragas==0.4.4

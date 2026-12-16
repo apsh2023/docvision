@@ -1,0 +1,7 @@
+# Core dependencies tested on Python 3.10.7
+pypdf==7.4.0
+streamlit==1.65.0
+pytest==9.2.0
+# Python client only. The Ollama runtime and model are separate.
+ollama==0.6.5
+numpy==2.2.6
