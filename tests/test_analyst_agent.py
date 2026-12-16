@@ -222,7 +222,7 @@ def test_key_information_searches_multiple_topics(document, model):
     assert len({s["query"] for s in result["retrieval"]["searches"]}) == 3
 
 
-@pytest.mark.parametrize("ids", [[True], [-1], [3], ["1"]])
+@pytest.mark.parametrize("ids", [[True], [-1], [3], ["01"], ["1 "], [[1]]])
 def test_bad_question_ids(document, model, ids):
     model.return_value = {"passage_ids": ids, "missing_information": []}
     result = analyze_document(document, mode="question", question="Revenue?")
@@ -297,7 +297,8 @@ def test_one_retry_for_unknown_id(document, model, mode):
 def test_never_promote_conflicting_answer_without_confirmation(document, model):
     model.return_value = {"passage_ids": [1], "missing_information": ["Revenue?"]}
     result = analyze_document(document, mode="question", question="Revenue?")
-    assert model.call_count == 2 and result["status"] == "partial_answer"
+    assert model.call_count == 2 and result["status"] == "error"
+    assert "Conflicting" in result["error"] and not result["claims"]
 
 
 def test_repeated_out_of_range_id_fails_closed(document, model):
@@ -392,3 +393,71 @@ def test_recheck_rejects_ids_outside_narrowed_evidence(document, model):
     result = analyze_document(document, mode="question", question=question)
     assert list(json.loads(model.call_args.args[0])["passages"]) == ["1"]
     assert result["status"] == "error" and not result["claims"]
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("What was revenue in 2031?", "Revenue in 2031 was USD 82 million."),
+    ("What was operating profit in 2031?", "Operating profit in 2031 was USD 7 million."),
+    ("What was net profit in 2031?", "Net profit in 2031 was USD 5 million."),
+    ("What was operating cash flow in 2031?", "Operating cash flow in 2031 was USD 6 million."),
+    ("What is projected revenue in 2031?", "Projected revenue in 2031 is USD 88 million."),
+    ("What were assets in 2031?", "Assets in 2031 were USD 12 million."),
+    ("What were liabilities in 2031?", "Liabilities in 2031 were USD 4 million."),
+])
+def test_direct_observation_only(document, model, question, expected):
+    document["pages"][0]["raw_text"] = (
+        "Revenue in 2030 was USD 70 million. Revenue in 2031 was USD 82 million. "
+        "Operating profit in 2031 was USD 7 million. Net profit in 2031 was USD 5 million. "
+        "Operating cash flow in 2031 was USD 6 million. Projected revenue in 2031 is USD 88 million. "
+        "Assets in 2031 were USD 12 million. Liabilities in 2031 were USD 4 million.")
+    model.return_value = {"passage_ids": ["1"]}
+    result = analyze_document(document, mode="question", question=question)
+    assert len(json.loads(model.call_args.args[0])["passages"]) == 1
+    assert [c["text"] for c in result["claims"]] == [expected]
+
+
+def test_retry_does_not_convert_abstention_to_answer(document, model):
+    model.side_effect = [{"passage_ids": [1], "missing_information": [" revenue "]},
+                         {"passage_ids": []}]
+    result = analyze_document(document, mode="question", question="Revenue?")
+    assert model.call_count == 2 and result["status"] == "insufficient_information"
+
+
+def test_compound_metrics_preserve_both(document, model):
+    document["pages"][0]["raw_text"] = "Assets were EUR 9 million. Liabilities were EUR 2 million."
+    model.return_value = {"passage_ids": [1, 2], "missing_information": []}
+    result = analyze_document(document, mode="question", question="What were assets and liabilities?")
+    assert result["status"] == "answered" and len(result["claims"]) == 2
+
+
+def test_table_period_and_notes(document, model):
+    raw = "GBP thousand\n2030\n2031\nRevenue\n31\n42"
+    document["pages"][0].update(raw_text=raw + "\n* Restated for comparison.",
+                                tables=[[["GBP thousand", "2030", "2031"], ["Revenue", "31", "42"]]])
+    model.return_value = {"passage_ids": [1]}
+    result = analyze_document(document, mode="question", question="What was revenue in 2030?")
+    assert result["claims"][0]["sources"][0]["quote"] == raw
+    assert "Restated" in result["claims"][0]["text"]
+    assert "Table cell: Revenue | 2030 | 31 | GBP thousand" in model.call_args.args[0]
+
+
+@pytest.mark.parametrize("question", ["Revenue in 2024?", "Revenue in USD?", "Revenue in thousands?",
+                                      "What was net profit?", "What is projected revenue?"])
+def test_mismatched_selection_fails_closed(document, model, question):
+    model.return_value = {"passage_ids": [1]}
+    result = analyze_document(document, mode="question", question=question)
+    assert result["status"] == "error" and not result["claims"]
+
+
+@pytest.mark.parametrize("values", [["Revenue", None], ["Revenue", "-"], ["Revenue", "1", "2"]])
+def test_no_cell_hint_for_missing_or_misaligned_values(values):
+    from src.agents.financial_selection import table_cell
+    chunk = {"kind": "table", "header": ["EUR", "2030"], "rows": [values]}
+    assert not table_cell("Revenue in 2030?", "revenue", chunk)
+
+
+def test_no_cell_hint_for_ambiguous_measure():
+    from src.agents.financial_selection import table_cell
+    chunk = {"kind": "table", "header": ["EUR", "2030"],
+             "rows": [["Revenue", "40"], ["Projected revenue", "42"]]}
+    assert not table_cell("Revenue in 2030?", "revenue", chunk)

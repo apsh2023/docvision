@@ -1,5 +1,47 @@
 # DocVision retrieval evaluation
 
+## Task 12A.2 — Question selection and consistency
+
+The Task 12A.1 reproduction selected revenue, operating profit and a table, while marking the
+same question missing. Five source references passed Python checks. Agent B rejected claim 2
+and the entire answer was withheld (94.15 s). This was a reproduction, not a recovered original.
+
+The revised question path focuses a unique direct observation or a matching table when available.
+The model still selects evidence or abstains. Exact echoed JSON keys are mapped only within the
+current request. A contradictory retry is a technical failure. A table cell label helps selection
+but is never emitted as a source. The original quotation, header and linked notes remain authoritative.
+
+### Local pipeline checks
+
+Single measurements with local Qwen and Nomic. Some runs overlapped and warm-up varied.
+No speed comparison is intended. Times exclude preparation. All released answers below passed
+Python validation and Agent B review. Scores are faithfulness / answer relevancy.
+
+| Synthetic input and question | Result | References | Scores | Seconds |
+| --- | --- | ---: | --- | ---: |
+| Annual report, 2025 revenue twice | SEK 12.5 million, p. 2 | 1 each | 1 / 0.7824, 1 / 0.7899 | 132.89, 32.39 |
+| 2025 operating profit | SEK 3.4 million, p. 2 | 1 | 1 / 0.9954 | 70.92 |
+| 2024 revenue twice | Full table including SEK 10.6 million, p. 2 | 3 each | 1 / 0.7704, 1 / 0.7817 | 72.26, 53.80 |
+| Revenue and auditor | Validated partial candidate, reviewer questioned missing item and coverage, withheld | 1 | 1 / 0.7056 | 49.29 |
+| Auditor only | Abstained with limited evidence | 0 | Not applicable | 26.40 |
+| Summary | Supported across all eligible chunks | 7 | 1 / 0.4558 | 128.45 |
+| Key information | Supported, limited coverage | 5 | 1 / 0.4422 | 121.30 |
+| New annual results, 2023 net profit | CAD 840 thousand, p. 1 | 1 | 1 / 0.9065 | 59.62 |
+| Same PDF, 2026 projected net profit | CAD 980 thousand, p. 1 | 1 | 1 / 0.9345 | 54.23 |
+| Same PDF, assets and liabilities | CAD 7 million and CAD 2 million, p. 1 | 2 | 1 / 0.9695 | 38.54 |
+| New business plan, 2022 operating cash flow | GBP 620 thousand, p. 1 | 1 | 1 / 0.9928 | 20.91 |
+
+Both unseen PDFs were generated in temporary storage and removed after testing. No reference
+answers were supplied. During development, the first narrowing attempt still produced a
+contradiction. The single-field selection then exposed string IDs. The 2024 lookup abstained
+before the row/column hint was added. Summary and key information were measured on their
+unchanged paths during development. Final automated checks passed 422 tests in 68.04 s with
+one existing dependency deprecation warning.
+
+The matching rules cover common English measure names, years, quarters, currency codes and
+scales. Unusual terminology, complex layouts and ambiguous comparisons still require review.
+A full-table quotation may include unrelated rows. The reviewer input limit remains unchanged.
+
 ## Task 12 — Business interface refinement
 
 The automatic Overview calls summary once per prepared session. Key information remains an explicit,

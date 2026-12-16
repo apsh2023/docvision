@@ -5,8 +5,9 @@ import re
 
 from src import llm_service
 from src.agents.evidence import prepare_evidence, source
+from src.agents.financial_selection import compatible, focus, single_measure, table_cell
 from src.chunking import ChunkingError, chunk_document
-from src.prompts import FOCUS, analyst_prompt
+from src.prompts import FOCUS, SINGLE_FACT_PROMPT, analyst_prompt
 from src.retriever import BM25Index, RetrievalError, SemanticIndex, reciprocal_rank_fusion, tokenize
 
 MAX_REQUEST_BYTES = 3_300
@@ -40,23 +41,48 @@ def _passages(chunks: list[dict]) -> dict:
     return dict(enumerate(pairs, 1))
 
 
+def _conflict(question: str, missing: object) -> bool:
+    """A selected answer cannot also mark the entire question missing."""
+    def normalize(text: str) -> str:
+        return " ".join(text.casefold().split()).strip(" ?.!")
+    return bool(question and isinstance(missing, list) and any(
+        isinstance(item, str) and normalize(item) == normalize(question) for item in missing
+    ))
+
+
 def _select(system: str, payload: dict, warnings: list, *, overview: bool = False,
             trace: dict | None = None) -> dict:
     """One bounded retry on bad local IDs or a contradictory single-item response."""
+    single_fact = system == SINGLE_FACT_PROMPT
+
     def request(prompt: str, data: dict, reason: str) -> dict:
-        if trace is None:
-            return _ask(prompt, data)
         attempt = {"attempt": reason, "selection_status": "request failed"}
-        trace["attempts"].append(attempt)
+        if trace is not None:
+            trace["attempts"].append(attempt)
         response = _ask(prompt, data)
         ids = response.get("passage_ids")
+        # JSON object keys arrive as strings. Accept only verbatim keys of this request.
+        if single_fact and isinstance(ids, list):
+            keys = {str(i): i for i in data["passages"]}
+            if all(type(i) in (str, int) and str(i) in keys for i in ids):
+                if trace is not None and any(isinstance(i, str) for i in ids):
+                    attempt["original_ids"] = ids
+                ids = [keys[str(i)] for i in ids]
+                response = {**response, "passage_ids": ids}
+        # The single-fact contract encodes abstention as an empty selection.
+        # Never overwrite an explicit missing item, even on a retry.
+        if (single_fact and isinstance(ids, list)
+                and "missing_information" not in response):
+            response = {**response, "missing_information": [] if ids else [data["question"]]}
+        if trace is None:
+            return response
         gaps = response.get("missing_information")
         attempt.update(passage_ids=ids, missing_information=gaps)
         if not isinstance(ids, list) or not isinstance(gaps, list):
             status = "legacy or malformed response"
         elif any(type(i) is not int or i not in data["passages"] for i in ids):
             status = "invalid passage IDs"
-        elif ids and gaps == [data.get("question")]:
+        elif ids and (_conflict(data.get("question", ""), gaps) or (single_fact and gaps)):
             status = "conflicting selection and missing question"
         elif ids:
             status = "partial selection" if gaps else "selected"
@@ -74,7 +100,8 @@ def _select(system: str, payload: dict, warnings: list, *, overview: bool = Fals
                or (overview and not 1 <= len(ids) <= 5)
                or any(type(i) is not int or i not in valid for i in ids))
     question = payload.get("question", "")
-    conflict = ids and question and reply.get("missing_information") == [question]
+    conflict = ids and (_conflict(question, reply.get("missing_information")) or
+                        (single_fact and reply.get("missing_information")))
     if ids == [] and question and reply.get("missing_information"):
         # A strong text match merits a second look, never an automatic answer.
         terms = {term for term in tokenize(question) if len(term) >= 4 and term.isalpha()}
@@ -115,11 +142,18 @@ def _label(chunk: dict, quote: str) -> str:
 def _question(system: str, question: str, chunks: list[dict],
               warnings: list, previous: str = "", trace: dict | None = None) -> tuple[list, list]:
     passages = _passages(chunks)
-    evidence = {key: _label(*value) for key, value in passages.items()}
+    metric = single_measure(question)
+    if metric:
+        system = SINGLE_FACT_PROMPT
+    focused = focus(question, passages, metric)
+    passages = dict(enumerate(focused.values(), 1))
+    evidence = {key: table_cell(question, metric, chunk) + _label(chunk, part)
+                for key, (chunk, part) in passages.items()}
     payload = {"question": question, "passages": evidence}
     if previous:
         payload["previous_question_for_context_only"] = previous
     if trace is not None:
+        trace["retrieved_passage_count"] = sum(len(chunk["parts"]) for chunk in chunks)
         trace["passages"] = {i: source(chunk, part) for i, (chunk, part) in passages.items()}
     reply = _select(system, payload, warnings, trace=trace)
     selections = reply.get("passage_ids", reply.get("claims"))
@@ -129,6 +163,8 @@ def _question(system: str, question: str, chunks: list[dict],
     if not all(isinstance(item, str) and item.strip() for item in missing):
         raise ValueError("Invalid missing information.")
 
+    if selections and (_conflict(question, missing) or (metric and missing)):
+        raise ValueError("Conflicting selection after review: the same question was answered and marked missing.")
     claims = []
     for selection in selections:
         if "passage_ids" in reply:
@@ -159,6 +195,11 @@ def _question(system: str, question: str, chunks: list[dict],
                 break
         else:
             raise ValueError("Cannot verify quotation in retrieved evidence.")
+    if metric and claims:
+        relevant = [c for c in claims if compatible(question, metric, c["text"])]
+        if not relevant:
+            raise ValueError("Selected evidence conflicts with the requested financial measure or period.")
+        claims = relevant
     if re.search(r"\b(?:who (?:is|was|are|were)|whose|name|named)\b", question, re.I):
         # A role or a number alone cannot identify a named party.
         identified = [c for c in claims if _has_name(c["sources"][0]["quote"])]
@@ -178,7 +219,7 @@ def _question(system: str, question: str, chunks: list[dict],
             missing = [question]
             warnings.append("Selected figures do not explicitly state the requested result.")
     if claims and any(item.casefold() not in question.casefold() for item in missing):
-        missing = [question]
+        raise ValueError("Missing item does not identify an unanswered part of the question.")
     return claims, missing if claims else [question]
 
 
