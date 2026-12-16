@@ -86,7 +86,7 @@ def embed_texts(texts: list[str], *, model: str) -> list:
     return vectors
 
 
-def generate_json(prompt: str, *, system_prompt: str = "") -> dict:
+def generate_json(prompt: str, *, system_prompt: str = "", response_schema: dict | None = None) -> dict:
     """Send a single independent chat to an installed local model."""
     if not isinstance(prompt, str) or not prompt.strip():
         raise LLMError("A non-empty prompt is required.")
@@ -104,7 +104,7 @@ def generate_json(prompt: str, *, system_prompt: str = "") -> dict:
             result = _request(connection, "/api/chat", {
                 "model": model,
                 "messages": messages,
-                "format": "json",
+                "format": response_schema or "json",
                 "stream": False,
                 "options": {"temperature": settings.OLLAMA_TEMPERATURE},
             })

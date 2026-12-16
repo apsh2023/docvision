@@ -167,3 +167,33 @@ def test_question_diagnostics_are_optional_and_clearable(workspace):
     assert "diagnostics" not in ui.session_state.results["question"][0]
     assert not ui.json
     assert backend.analyze.call_count == 2
+
+
+def test_optional_trace_across_modes_and_uploads(workspace):
+    ui, backend = workspace
+    ui.checkbox[0].check().run()
+    backend.analyze.assert_called_once()  # Opt-in alone must not replace the original result.
+    backend.analyze.side_effect = lambda **kw: dict(backend.analyze.return_value, mode=kw["mode"],
+                                                   diagnostics={"selection_batches": []})
+    ui.button[0].click().run()
+    assert backend.analyze.call_args.kwargs["diagnostics"] and ui.json
+    ui.segmented_control[0].set_value("Key information").run()
+    ui.button[0].click().run()
+    assert backend.analyze.call_args.kwargs["diagnostics"] and ui.json
+    ui.checkbox[0].uncheck().run()
+    assert not ui.json
+    assert all("diagnostics" not in r for r, _ in ui.session_state.results.values())
+    ui.checkbox[0].check().run()
+    backend.analyze.side_effect = None
+    upload(ui, b"other")
+    assert not ui.checkbox[0].value and not ui.json
+
+
+def test_capture_automatic_summary_on_explicit_opt_in(workspace):
+    ui, backend = workspace
+    ui.file_uploader[0].clear().run()
+    ui.checkbox[0].check().run()
+    upload(ui, b"fresh")
+    backend.analyze.assert_called_with(session_id="fresh", mode="summary", question="", diagnostics=True)
+    upload(ui, b"switched")
+    backend.analyze.assert_called_with(session_id="switched", mode="summary", question="")

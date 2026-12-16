@@ -461,3 +461,17 @@ def test_no_cell_hint_for_ambiguous_measure():
     chunk = {"kind": "table", "header": ["EUR", "2030"],
              "rows": [["Revenue", "40"], ["Projected revenue", "42"]]}
     assert not table_cell("Revenue in 2030?", "revenue", chunk)
+
+
+def test_identity_can_abstain_without_a_second_status(document, model):
+    model.return_value = {"passage_ids": []}
+    result = analyze_document(document, mode="question", question="Who was the auditor?")
+    assert result["status"] == "insufficient_information"
+    assert result["missing_information"] == ["Who was the auditor?"]
+
+
+def test_identity_contradiction_after_retry_fails_closed(document, model):
+    model.return_value = {"passage_ids": [1], "missing_information": ["Unknown identity"]}
+    result = analyze_document(document, mode="question", question="Who was the auditor?")
+    assert result["status"] == "error"
+    assert model.call_count == 2

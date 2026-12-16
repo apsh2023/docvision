@@ -63,10 +63,16 @@ def batches(prompt: str, task: str, claims: dict, passages: dict, missing: list)
         yield payload(group)
 
 
-def score_groups(question: str, claims: dict, passages: dict):
+def score_groups(question: str, claims: dict, passages: dict, diagnostics: list | None = None):
     """Ragas adds its own prompt overhead. Split only on explicit overflow, never on a low score."""
     answer = "\n".join(c["text"] for c in claims.values())
-    metrics = ragas_evaluator.evaluate_metrics(question, answer, list(cited(claims, passages).values()))
+    options = {"claims": [c["text"] for c in claims.values()]}
+    if diagnostics is not None:
+        checks = []
+        diagnostics.append({"claim_ids": list(claims), "statements": checks})
+        options["diagnostics"] = checks
+    metrics = ragas_evaluator.evaluate_metrics(question, answer, list(cited(claims, passages).values()),
+                                              **options)
     errors = [m for m in metrics.values() if m.get("status") != "ok"]
     if len(claims) > 1 and errors and all(m.get("error_type") == "OverflowError" for m in errors):
         # A successful sibling metric is still binding, even when the other needs splitting.
@@ -76,7 +82,7 @@ def score_groups(question: str, claims: dict, passages: dict):
         items = list(claims.items())
         mid = len(items) // 2
         for half in (items[:mid], items[mid:]):
-            yield from score_groups(question, dict(half), passages)
+            yield from score_groups(question, dict(half), passages, diagnostics)
     else:
         yield {"claim_ids": list(claims), "metrics": metrics}
 

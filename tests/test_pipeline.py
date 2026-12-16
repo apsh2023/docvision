@@ -14,13 +14,17 @@ def extracted(*pages):
             "pages": [{"page_number": i, "raw_text": text} for i, text in enumerate(pages, 1)]}
 
 
+def verdict(supported):
+    return {"reason": "Evidence checked", "supported": supported}
+
+
 @pytest.fixture
 def app(monkeypatch):
-    def generate(prompt, *, system_prompt):
+    def generate(prompt, *, system_prompt, response_schema=None):
         if "Classify" in system_prompt:
             return {"document_type": "annual_report", "explanation": "Reported cash."}
         if "Review an investment" in system_prompt:
-            return {"supported": [1], "gap_found": False}
+            return {"1": verdict(True)}
         return {"passage_ids": [1], "missing_information": []}
 
     monkeypatch.setattr(pipeline, "ingest_pdf", Mock(return_value=extracted(
@@ -95,7 +99,7 @@ def test_invalid_citation_stops_before_review(app):
 def test_unsupported_even_with_perfect_faithfulness(app):
     token = app.prepare("doc")["session_id"]
     llm_service.generate_json.side_effect = [
-        {"passage_ids": [1], "missing_information": []}, {"supported": [], "gap_found": False}]
+        {"passage_ids": [1], "missing_information": []}, {"1": verdict(False)}]
     result = ask(app, token)
     withheld(result, "unsupported")
     assert result["validation"]["valid"] and result["evaluation"]["flagged_claims"] == [1]
@@ -105,7 +109,7 @@ def test_partial_answer(app):
     token = app.prepare("doc")["session_id"]
     llm_service.generate_json.side_effect = [
         {"passage_ids": [1], "missing_information": ["valuation"]},
-        {"supported": [1], "gap_found": False}, {"supported": [], "gap_found": False}]
+        {"1": verdict(True)}, {"supported": [], "gap_found": False}]
     result = app.analyze(session_id=token, mode="question", question="Cash and valuation?")
     assert result["status"] == "partial_answer" and result["missing_information"] == ["valuation"]
     assert result["verification_status"] == "verified_partial" and result["claims"]
@@ -245,11 +249,12 @@ def test_question_trace_is_opt_in_and_does_not_release_rejected_content(app):
     llm_service.generate_json.side_effect = [
         {"passage_ids": [99], "missing_information": []},
         {"passage_ids": [1, 2], "missing_information": []},
-        {"supported": [1], "gap_found": False},
+        {"1": verdict(True), "2": verdict(False)},
     ]
     result = app.analyze(session_id=token, mode="question", question="Cash?", diagnostics=True)
     withheld(result, "unsupported")
     trace = result["diagnostics"]
+    assert trace["review_reasons"] == {1: "Evidence checked", 2: "Evidence checked"}
     search, = trace["searches"]
     assert [a["selection_status"] for a in search["attempts"]] == ["invalid passage IDs", "selected"]
     assert search["attempts"][1]["passage_ids"] == [1, 2]
@@ -266,7 +271,7 @@ def test_trace_records_conflict_without_altering_retry(app):
     llm_service.generate_json.side_effect = [
         {"passage_ids": [1], "missing_information": ["Cash?"]},
         {"passage_ids": [1], "missing_information": []},
-        {"supported": [1], "gap_found": False},
+        {"1": verdict(True)},
     ]
     result = app.analyze(session_id=token, mode="question", question="Cash?", diagnostics=True)
     assert result["verified"]
@@ -274,3 +279,39 @@ def test_trace_records_conflict_without_altering_retry(app):
     assert attempts[0]["selection_status"].startswith("conflicting")
     assert attempts[1]["attempt"] == "selection retry"
     assert result["diagnostics"]["candidate_status"] == "answered"
+
+
+@pytest.mark.parametrize("mode,search_count", [("summary", 0), ("key_information", 3)])
+def test_overview_trace_does_not_change_withholding(app, mode, search_count):
+    token = app.prepare("doc")["session_id"]
+    llm_service.generate_json.side_effect = [
+        {"passage_ids": [2, 1]}, {"1": verdict(True), "2": verdict(False)},
+    ] * 2
+    plain = app.analyze(session_id=token, mode=mode)
+    traced = app.analyze(session_id=token, mode=mode, diagnostics=True)
+    withheld(plain, "unsupported")
+    withheld(traced, "unsupported")
+    assert plain["evaluation"] == traced["evaluation"]
+    assert "diagnostics" not in plain
+    trace = traced["diagnostics"]
+    assert len(trace["searches"]) == search_count
+    batch, = trace["selection_batches"]
+    assert batch["attempts"][0]["selection_status"] == "selected"
+    assert batch["passage_to_claim"] == {2: 1, 1: 2}
+    assert traced["evaluation"]["flagged_claims"] == [2]
+    assert trace["unverified_candidates"][2]["sources"] == [batch["passages"][1]]
+    assert trace["faithfulness_checks"][0]["claim_ids"] == [1, 2]
+    assert llm_service.generate_json.call_count == 5  # Classify once, then select and review twice.
+
+
+def test_overview_trace_preserves_batch_local_ids(app):
+    pipeline.ingest_pdf.return_value = extracted(*(f"Page {i} has evidence." for i in range(10)))
+    token = app.prepare("doc")["session_id"]
+    llm_service.generate_json.side_effect = [
+        {"passage_ids": [99]}, {"passage_ids": [1]}, {"passage_ids": [1]},
+        {"1": verdict(True), "2": verdict(True)}]
+    result = app.analyze(session_id=token, diagnostics=True)
+    first, second = result["diagnostics"]["selection_batches"]
+    assert first["attempts"][0]["selection_status"] == "invalid passage IDs"
+    assert first["passage_to_claim"] == {1: 1} and second["passage_to_claim"] == {1: 2}
+    assert first["passages"][1]["page_number"] != second["passages"][1]["page_number"]

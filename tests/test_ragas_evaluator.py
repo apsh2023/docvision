@@ -46,7 +46,10 @@ def test_real_metric_classes_use_only_local_adapters(verdict):
     ]
     with (patch.object(ragas.llm_service, "generate_json", side_effect=replies),
           patch.object(ragas.llm_service, "embed_texts", return_value=[[1.0] + [0.0]*767]) as embed):
-        results = ragas.evaluate_metrics("Did sales fall?", "Sales fell.", ["Sales fell."])
+        trace = []
+        results = ragas.evaluate_metrics("Did sales fall?", "Sales fell.", ["Sales fell."], diagnostics=trace)
+    assert trace == (replies[1]["statements"] if verdict < 2 else [])
+    assert "Evidence" not in str(results)
     assert results["faithfulness"]["score"] == (verdict if verdict < 2 else None)
     assert results["answer_relevancy"]["score"] == 1
     assert embed.call_count == 2
@@ -67,3 +70,21 @@ def test_rewritten_verdict_is_not_a_score():
         result = ragas.evaluate_metrics("Profit?", "Profit was 12.", ["Profit was 21."])
     assert all(m["status"] == "error" and m["score"] is None for m in result.values())
 
+
+@pytest.mark.parametrize("count,expected", [(1, None), (2, 0.5)])
+def test_extractive_faithfulness_requires_every_claim(count, expected):
+    pytest.importorskip("ragas")
+    claims = ["Sales fell.", "Costs rose."]
+    verdicts = [{"statement": text, "reason": "Checked", "verdict": 1-i}
+                for i, text in enumerate(claims)]
+    replies = [{"statements": verdicts[:count]}, {"question": "Results?", "noncommittal": 0}]
+    with (patch.object(ragas.llm_service, "generate_json", side_effect=replies),
+          patch.object(ragas.llm_service, "embed_texts", return_value=[[1.0] + [0.0]*767])):
+        result = ragas.evaluate_metrics("Results?", "\n".join(claims), ["Sales fell."], claims=claims)
+    assert result["faithfulness"]["score"] == expected
+
+
+def test_claims_cannot_omit_answer_text():
+    result = ragas.evaluate_metrics("Results?", "Sales fell. Costs rose.", ["Sales fell."],
+                                    claims=["Sales fell."])
+    assert result["faithfulness"]["status"] == "error"

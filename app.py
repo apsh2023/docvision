@@ -68,8 +68,13 @@ def document_panel() -> bool:
             state.pop(key, None)
         if upload is not None:
             prepare(upload)
+            if state.info["status"] == "ready" and state.get("next_trace", False):
+                state["trace_" + state.info["session_id"]] = True
         state.upload_id = identity
     if upload is None:
+        with st.expander("Analysis diagnostics · Optional"):
+            st.checkbox("Capture details starting with the next upload", key="next_trace")
+            st.caption("Includes the automatic executive summary. Session only.")
         return False
     info = state.info
     if info["status"] != "ready":
@@ -233,9 +238,10 @@ def show_result(result: dict, question: str) -> None:
              "Review notes")
     evaluation_details(result)
     if "diagnostics" in result:
-        with st.expander("Question trace · Unverified candidates"):
+        with st.expander("Analysis trace · Unverified candidates"):
             st.warning("Unverified diagnostic content only. Rejected claims are not answers.")
-            st.caption("Passage IDs restart per search. Claim IDs refer to the final candidate list.")
+            st.caption("Passage IDs restart per search or selection batch. Claim IDs refer to the final candidate list. "
+                       "Ragas checks the candidate text. Reviewer reasons are model-generated.")
             st.json(result["diagnostics"], expanded=2)
             review = result["evaluation"] or {}
             st.json({"rejected_claim_ids": review.get("flagged_claims"),
@@ -255,16 +261,16 @@ def workspace() -> None:
                                   key="view_" + sid, label_visibility="collapsed")
     mode = choices.get(choice, "summary")
     question = ""
-    options = {}
+    with st.expander("Analysis diagnostics · Optional"):
+        enabled = st.checkbox("Capture details for new analyses", key="trace_" + sid)
+        st.caption("Session only. Turning this off clears all captured traces for this document.")
+        if not enabled:
+            for previous, _ in state.results.values():
+                previous.pop("diagnostics", None)
+        elif mode in state.results and "diagnostics" not in state.results[mode][0]:
+            st.caption("This result has no trace. A new run may produce a different result.")
+    options = {"diagnostics": True} if enabled else {}
     if mode == "question":
-        with st.expander("Question diagnostics · Optional"):
-            enabled = st.checkbox("Capture details for the next question", key="trace_" + sid)
-            st.caption("Session only. Turning this off clears the captured details.")
-            previous = state.results.get(mode)
-            if enabled:
-                options["diagnostics"] = True
-            elif previous:
-                previous[0].pop("diagnostics", None)
         with st.form("ask_" + sid):
             question = st.text_input("Ask about this company", key="question_" + sid,
                                      placeholder="Enter a question about this document").strip()
@@ -281,7 +287,9 @@ def workspace() -> None:
         run = mode == "summary" and mode not in state.results
         if mode == "key_information" and mode not in state.results:
             run = st.button("Extract key information", type="primary")
-        if mode in state.results and not state.results[mode][0]["verified"]:
+        if enabled and mode in state.results:
+            run = st.button("Run again with diagnostics")
+        elif mode in state.results and not state.results[mode][0]["verified"]:
             run = st.button("Try again")
     if run:
         with st.spinner("Reviewing the document and checking citations. This can take a few minutes…",

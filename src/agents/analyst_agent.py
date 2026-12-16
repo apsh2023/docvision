@@ -7,7 +7,7 @@ from src import llm_service
 from src.agents.evidence import prepare_evidence, source
 from src.agents.financial_selection import compatible, focus, single_measure, table_cell
 from src.chunking import ChunkingError, chunk_document
-from src.prompts import FOCUS, SINGLE_FACT_PROMPT, analyst_prompt
+from src.prompts import FOCUS, IDENTITY_PROMPT, SINGLE_FACT_PROMPT, analyst_prompt
 from src.retriever import BM25Index, RetrievalError, SemanticIndex, reciprocal_rank_fusion, tokenize
 
 MAX_REQUEST_BYTES = 3_300
@@ -53,7 +53,7 @@ def _conflict(question: str, missing: object) -> bool:
 def _select(system: str, payload: dict, warnings: list, *, overview: bool = False,
             trace: dict | None = None) -> dict:
     """One bounded retry on bad local IDs or a contradictory single-item response."""
-    single_fact = system == SINGLE_FACT_PROMPT
+    single_fact = system in (SINGLE_FACT_PROMPT, IDENTITY_PROMPT)
 
     def request(prompt: str, data: dict, reason: str) -> dict:
         attempt = {"attempt": reason, "selection_status": "request failed"}
@@ -76,7 +76,7 @@ def _select(system: str, payload: dict, warnings: list, *, overview: bool = Fals
             response = {**response, "missing_information": [] if ids else [data["question"]]}
         if trace is None:
             return response
-        gaps = response.get("missing_information")
+        gaps = response.get("missing_information", [] if overview else None)
         attempt.update(passage_ids=ids, missing_information=gaps)
         if not isinstance(ids, list) or not isinstance(gaps, list):
             status = "legacy or malformed response"
@@ -145,6 +145,10 @@ def _question(system: str, question: str, chunks: list[dict],
     metric = single_measure(question)
     if metric:
         system = SINGLE_FACT_PROMPT
+    elif re.match(r"who (?:is|was|are|were)\b", question.strip(), re.I) and not re.search(
+        r"\b(?:and|or)\b", question, re.I
+    ):
+        system = IDENTITY_PROMPT
     focused = focus(question, passages, metric)
     passages = dict(enumerate(focused.values(), 1))
     evidence = {key: table_cell(question, metric, chunk) + _label(chunk, part)
@@ -163,7 +167,7 @@ def _question(system: str, question: str, chunks: list[dict],
     if not all(isinstance(item, str) and item.strip() for item in missing):
         raise ValueError("Invalid missing information.")
 
-    if selections and (_conflict(question, missing) or (metric and missing)):
+    if selections and (_conflict(question, missing) or (system in (SINGLE_FACT_PROMPT, IDENTITY_PROMPT) and missing)):
         raise ValueError("Conflicting selection after review: the same question was answered and marked missing.")
     claims = []
     for selection in selections:
@@ -234,7 +238,8 @@ def _has_name(quote: str) -> bool:
     return False
 
 
-def _overview(system: str, chunks: list[dict], warnings: list) -> list:
+def _overview(system: str, chunks: list[dict], warnings: list,
+              diagnostics: list | None = None) -> list:
     """Select across all batches without clipping individual passages."""
     claims = []
     passages = _passages(chunks)
@@ -244,7 +249,12 @@ def _overview(system: str, chunks: list[dict], warnings: list) -> list:
         # Restart IDs within each request so the model only sees consecutive options.
         keys = list(batch)
         payload = {"passages": dict(enumerate(batch.values(), 1))}
-        reply = _select(system, payload, warnings, overview=True)
+        trace = None
+        if diagnostics is not None:
+            trace = {"attempts": [], "passages": {i: source(*passages[k]) for i, k in enumerate(keys, 1)},
+                     "passage_to_claim": {}}
+            diagnostics.append(trace)
+        reply = _select(system, payload, warnings, overview=True, trace=trace)
         ids = reply.get("passage_ids")
         if not isinstance(ids, list) or not 1 <= len(ids) <= 5 or any(
             type(key) is not int or not 1 <= key <= len(keys) for key in ids
@@ -252,6 +262,8 @@ def _overview(system: str, chunks: list[dict], warnings: list) -> list:
             raise ValueError("Invalid passage selection.")
         for key in dict.fromkeys(ids):
             claims.append(_claim(*passages[keys[key - 1]]))
+            if trace is not None:
+                trace["passage_to_claim"][key] = len(claims)
 
     for key, value in passages.items():
         passage = _label(*value)
@@ -348,7 +360,7 @@ def analyze_document(document: dict, *, mode: str = "summary", question: str = "
             if mode == "question":
                 trace = None
                 if diagnostics is not None:
-                    trace = {"hits": searches[-1]["hits"], "attempts": []}
+                    trace = {"query": query, "hits": searches[-1]["hits"], "attempts": []}
                     diagnostics.append(trace)
                 found, gaps = _question(system, query, evidence, warnings, previous, trace)
                 claims.extend(c for c in found if c not in claims)
@@ -356,7 +368,7 @@ def analyze_document(document: dict, *, mode: str = "summary", question: str = "
         if mode != "question":
             evidence = [c for c in chunks if not queries or c["chunk_id"] in selected]
             selected.update(c["chunk_id"] for c in evidence)
-            claims = _overview(system, evidence, warnings)
+            claims = _overview(system, evidence, warnings, diagnostics)
     except (ChunkingError, RetrievalError) as exc:
         if prepared is not None:
             raise

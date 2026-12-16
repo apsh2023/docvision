@@ -8,6 +8,10 @@ from src.agents.reviewer_agent import evaluate_answer
 from src.chunking import chunk_document
 
 
+def verdict(supported):
+    return {"reason": "Evidence checked", "supported": supported}
+
+
 @pytest.fixture
 def case():
     text = "Cash was EUR 42 million."
@@ -21,7 +25,7 @@ def case():
                   "selected_ids": [chunk["chunk_id"]]}}
     with (patch("src.agents.reviewer_agent.llm_service.generate_json") as judge,
           patch("src.ragas_evaluator._metrics") as factory):
-        judge.return_value = {"supported": [1], "gap_found": False}
+        judge.return_value = {"1": verdict(True)}
         factory.return_value = {
             "faithfulness": factory.faithfulness, "answer_relevancy": factory.relevancy
         }
@@ -50,23 +54,23 @@ def test_high_scores_cannot_override_financial_mismatch(case, bad):
 
 
 def test_semantic_issue(case):
-    case[2].return_value["supported"] = []
+    case[2].return_value = {"1": verdict(False)}
     assert review(case)["status"] == "unsupported"
 
 
 def test_partial(case):
     case[1].update(status="partial_answer", missing_information=["and liabilities?"])
     case[1]["warnings"] = ["Limited retrieval"]
-    case[2].side_effect = [{"supported": [1], "gap_found": False}, {"supported": [], "gap_found": False}]
+    case[2].side_effect = [{"1": verdict(True)}, {"supported": [], "gap_found": False}]
     result = review(case)
     assert result["status"] == "partial" and result["coverage"] == "limited"
     assert result["feedback"] == [] and result["warnings"]
-    case[2].side_effect = [{"supported": [1], "gap_found": False}, {"supported": [], "gap_found": True}]
+    case[2].side_effect = [{"1": verdict(True)}, {"supported": [], "gap_found": True}]
     assert review(case)["status"] == "needs_review"
 
 
 def test_abstention_reviews_evidence_without_fake_scores(case):
-    case[2].return_value["supported"] = []
+    case[2].return_value = {"supported": [], "gap_found": False}
     case[1].update(status="insufficient_information", claims=[], missing_information=["owner?"])
     result = review(case)
     assert result["status"] == "abstention_consistent"
@@ -110,7 +114,7 @@ def test_oversized_review_is_explicit(case):
 
 @pytest.mark.parametrize("ids,expected", [(["1"], "supported"), (["01"], "error"), ([99], "error")])
 def test_only_exact_claim_keys(case, ids, expected):
-    case[2].return_value["supported"] = ids
+    case[2].return_value = {ids[0]: verdict(True)}
     assert review(case)["status"] == expected
 
 
@@ -142,14 +146,17 @@ def large_case(case, conflict=False):
                          "page_number": c["page_number"], "quote": text}]}
                         for text, c in zip(statements, chunks)]
 
-    def support(content, *, system_prompt):
+    def support(content, *, system_prompt, response_schema=None):
         assert len((system_prompt + content).encode()) <= 3300
         data = json.loads(content)
         if data["claims"]:
             assert all(key.startswith("P") for key in data["passages"])
         for claim in data["claims"].values():
             assert all(str(cid) in data["passages"] for cid in claim["cited"])
-        return {"supported": list(data["claims"]), "gap_found": False}
+        if data["claims"]:
+            assert response_schema["required"] == list(data["claims"])
+            return dict.fromkeys(data["claims"], verdict(True))
+        return {"supported": [], "gap_found": False}
 
     judge.side_effect = support
 
@@ -173,7 +180,7 @@ def test_cross_batch_disagreement_overrides_perfect_scores(case):
 
 def test_middle_rejection_cannot_be_averaged_away(case):
     large_case(case)
-    case[2].side_effect = [{"supported": ids, "gap_found": False} for ids in ([1], [], [1])]
+    case[2].side_effect = [{"1": verdict(value)} for value in (True, False, True)]
     result = review(case)
     assert result["status"] == "unsupported" and result["flagged_claims"] == [2]
     assert len(result["review_batches"]) == 3
@@ -183,7 +190,7 @@ def test_middle_rejection_cannot_be_averaged_away(case):
                                  {"supported": [2], "gap_found": False}, {"supported": [1]}])
 def test_bad_second_batch_is_technical(case, bad):
     large_case(case)
-    case[2].side_effect = [{"supported": [1], "gap_found": False}, bad]
+    case[2].side_effect = [{"1": verdict(True)}, bad]
     result = review(case)
     assert result["status"] == "error" and result["review_status"] == "error"
     assert result["metrics"]["faithfulness"]["score"] is None
@@ -220,7 +227,7 @@ def test_last_uncited_passage_can_block_partial(case):
 
 def test_metric_overflow_splits_whole_claims_only(case):
     case[1]["claims"] *= 2
-    case[2].return_value["supported"] = [1, 2]
+    case[2].return_value = {"1": verdict(True), "2": verdict(True)}
     from types import SimpleNamespace
     case[3].faithfulness.score.side_effect = [OverflowError(), SimpleNamespace(value=1),
                                               SimpleNamespace(value=1)]
@@ -232,7 +239,7 @@ def test_metric_overflow_splits_whole_claims_only(case):
 def test_overflow_does_not_hide_low_completed_metric(case):
     from types import SimpleNamespace
     case[1]["claims"] *= 2
-    case[2].return_value["supported"] = [1, 2]
+    case[2].return_value = {"1": verdict(True), "2": verdict(True)}
     case[3].faithfulness.score.side_effect = [OverflowError(), SimpleNamespace(value=1),
                                               SimpleNamespace(value=1)]
     case[3].relevancy.score.side_effect = [SimpleNamespace(value=v) for v in (0, 1, 1)]
@@ -271,7 +278,7 @@ def test_small_claim_groups_keep_original_ids_and_complete_citations():
 
 def test_local_verdict_ids_map_to_original_claims(case):
     from src.agents.reviewer_agent import _judge
-    case[2].return_value = {"supported": [2], "gap_found": False}
+    case[2].return_value = {"1": verdict(False), "2": verdict(True)}
     payload = {"task": "Review", "missing": [], "passages": {3: "A. B."},
                "claims": {7: {"text": "A.", "cited": [3]}, 8: {"text": "B.", "cited": [3]}}}
     assert _judge(payload) == ([7], False)
@@ -282,3 +289,10 @@ def test_local_verdict_ids_map_to_original_claims(case):
     case[2].return_value["supported"] = ["P3"]
     with pytest.raises(ValueError):
         _judge(payload)
+
+
+@pytest.mark.parametrize("reply", [{}, {"1": 1}, {"1": verdict("true")}, {"1": {"reason": "", "supported": True}}, {"1": verdict(True), "2": verdict(False)}])
+def test_incomplete_or_conflicting_verdict_is_technical_error(case, reply):
+    case[2].return_value = reply
+    result = review(case)
+    assert result["status"] == "error"

@@ -1,5 +1,42 @@
 # DocVision retrieval evaluation
 
+## Task 12C.1 — Claim-level diagnostic investigation
+
+Diagnostics are off by default. Enable them before upload to capture the automatic summary,
+or enable them in the active workspace and explicitly request a new run. The same session
+trace records selection attempts, source references, review groups and aligned Ragas
+statement verdicts. Turning off capture clears this document's traces. No trace export,
+verification rule, prompt, threshold or automatic retry was added.
+
+The original Firefox extraction candidate was not retained. The screenshot shows five
+validated sources, rejection of claim 5, scores 1.0000 / 0.4501 and 51.85 s. The following
+are new local measurements on synthetic PDFs, not recovered original candidates.
+
+- Annual key information was withheld three times (102.95, 25.69 and 46.95 s).
+  Each run passed five references and rejected claim 5, a conditional plan on page 5.
+  Scores were 1.0000 / 0.4422. There was one aligned faithfulness statement per run.
+  In the third run it covered only the balance sheet. The metric did not independently
+  substantiate every claim. A reviewer-only probe reversing the same five claims with
+  unchanged evidence returned all supported. The isolated final claim produced an invalid
+  reviewer response. These probes did not affect any release decision. Order, local ID and
+  sampling effects are not independently controlled.
+- The combined revenue and auditor question selected the correct page 2 revenue twice.
+  Both auditor selections also marked that question missing. One retry abstained and
+  produced verified partial information (73.48 s, one reference, 1.0000 / 0.7113).
+  The other retry contradicted itself again and stopped before validation (6.04 s).
+- Pitch deck summary run 1 passed seven references in 96.29 s (1.0000 / 0.3773).
+  Only three aligned statement verdicts were generated for the seven claims.
+  Run 2 also passed seven references in 75.81 s (1.0000 / 0.3773). Its three verdicts
+  covered customer control, traction and the synthetic disclaimer. The last verdict did
+  not assess the conditional expansion plan. The earlier zero score was not reproduced.
+  These scores alone cannot establish semantic coverage of the entire answer.
+
+Automated regression suite: 442 passed in 105.93 s, one existing dependency warning.
+No other live document categories were tested. A future partial-release design would
+require complete independent checks for every retained claim and linked context,
+explicit handling of omitted items and cross-claim dependencies, and a final check
+of the retained set. No subset was released or re-scored to override a decision here.
+
 ## Task 12B — Agent B evidence evaluation
 
 The original reviewer serialized all selected passages and claims into a single 3,300-byte
