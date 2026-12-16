@@ -1,5 +1,44 @@
 # DocVision retrieval evaluation
 
+## Task 10 — Independent Python source validation
+
+Call `validate_response(document, response, session_id=active_session)` in
+`src.validation` with the trusted processed document, Agent A dictionary or JSON
+and a session ID supplied by the caller independently of the response.
+The validator reconstructs chunks and eligible passages without searching or
+calling a model. It checks the response schema, retrieval trace, source spans,
+original whitespace, linked table context and extractive claim text. It
+rejects the first invalid field with a path and reason. Technical errors are
+distinct from invalid evidence. A well-formed abstention checks zero sources.
+
+### Local verification
+
+Docling parsed two synthetic PDFs. Agent A generated both original responses.
+During validation, chat and embedding functions were patched to raise if called.
+The input documents and responses were unchanged after the checks.
+
+| Original response | Page | Sources checked | Validation time |
+|---|---:|---:|---:|
+| Investment memo, pre-money valuation of SEK 40 million | 3 | 1 | 1.610 ms |
+| Vela Kiln annual report, operating result table and three linked notes | 2 | 4 | 2.541 ms |
+
+Both passed. The memo preserved the line break between pre-money and valuation.
+The table retained EUR thousands, the parentheses convention and the restatement
+note. For each response, separate trials changed the page, active session,
+quotation, chunk ID or displayed amount, or removed all citations. All 12
+negative trials returned validation_failed. Times are single observations
+including JSON serialization and parsing, excluding extraction and generation.
+
+The validator checks consistency against the supplied extraction, not OCR
+accuracy, semantic support or whether an abstention is justified. It does not
+recompute rankings or authenticate the original retrieval event. A matching
+substring can omit a qualifier. A valid result is not approval for release.
+The strict schema follows the current extractive format. No pipeline integration
+was added.
+
+Regression suite: 354 passed in 32.11 s, including 48 source-validation cases.
+The existing Ragas import emitted one langchain-community deprecation warning.
+
 ## Tasks 9A–9C — Reference-free local evidence evaluation
 
 ### 9A. Compatibility and confidentiality
