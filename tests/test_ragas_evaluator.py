@@ -78,9 +78,11 @@ def test_extractive_faithfulness_requires_every_claim(count, expected):
     verdicts = [{"statement": text, "reason": "Checked", "verdict": 1-i}
                 for i, text in enumerate(claims)]
     replies = [{"statements": verdicts[:count]}, {"question": "Results?", "noncommittal": 0}]
-    with (patch.object(ragas.llm_service, "generate_json", side_effect=replies),
+    with (patch.object(ragas.llm_service, "generate_json", side_effect=replies) as generate,
           patch.object(ragas.llm_service, "embed_texts", return_value=[[1.0] + [0.0]*767])):
         result = ragas.evaluate_metrics("Results?", "\n".join(claims), ["Sales fell."], claims=claims)
+    items = generate.call_args_list[0].kwargs["response_schema"]["properties"]["statements"]
+    assert items["minItems"] == items["maxItems"] == len(claims)
     assert result["faithfulness"]["score"] == expected
 
 

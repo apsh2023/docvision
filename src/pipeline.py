@@ -19,6 +19,9 @@ from src.validation import validate_response
 def _classification_input(evidence: PreparedEvidence, warnings: list) -> dict:
     """Bound only the classification preview, never the evidence used for analysis."""
     data = "\n\n".join(c["text"] for c in evidence.chunks).encode()
+    banner = repeated_banner(evidence.document["pages"])
+    if banner:
+        data = banner[1].encode() + b"\n" + data
     if len(data) > MAX_INPUT_BYTES:
         size = (MAX_INPUT_BYTES - 8) // 5
         offsets = [(len(data) - size) * i // 4 for i in range(5)]

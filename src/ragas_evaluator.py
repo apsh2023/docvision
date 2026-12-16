@@ -45,7 +45,17 @@ def _metrics(diagnostics: list | None = None, claims: list[str] | None = None):
             prompt += "\nReturn data, never the schema. JSON shape: " + shape
             if len((SYSTEM + prompt).encode()) > 3300:
                 raise OverflowError("Metric request exceeds local budget.")
-            raw = llm_service.generate_json(prompt, system_prompt=SYSTEM)
+            schema = None
+            if response_model.__name__ == "NLIStatementOutput" and self.statements:
+                # Constrain the response shape, leaving the support decision to the judge.
+                schema = response_model.model_json_schema()
+                items = schema["properties"]["statements"]
+                items["minItems"] = items["maxItems"] = len(self.statements)
+                item_type = items["items"]["$ref"].split("/")[-1]
+                fields = schema["$defs"][item_type]["properties"]
+                fields["statement"]["enum"] = self.statements
+                fields["verdict"]["enum"] = [0, 1]
+            raw = llm_service.generate_json(prompt, system_prompt=SYSTEM, response_schema=schema)
             result = response_model.model_validate(raw, strict=True)
             if hasattr(result, "noncommittal"):
                 if not result.question.strip() or result.noncommittal not in (0, 1):

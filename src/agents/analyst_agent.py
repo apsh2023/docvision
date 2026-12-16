@@ -29,7 +29,12 @@ def _ask(system: str, payload: dict) -> dict:
     content = json.dumps(payload, ensure_ascii=False)
     if len((system + content).encode()) > MAX_REQUEST_BYTES:
         raise ValueError("Analysis exceeds the local input limit. No evidence was truncated.")
-    reply = llm_service.generate_json(content, system_prompt=system)
+    schema = None
+    if system.startswith((SINGLE_FACT_PROMPT, IDENTITY_PROMPT)):
+        schema = {"type": "object", "required": ["passage_ids"], "additionalProperties": False,
+                  "properties": {"passage_ids": {"type": "array", "items": {
+                      "type": "integer", "enum": list(payload["passages"])}}}}
+    reply = llm_service.generate_json(content, system_prompt=system, response_schema=schema)
     if not isinstance(reply, dict):
         raise ValueError("Invalid analyst response.")
     return reply
@@ -105,6 +110,8 @@ def _select(system: str, payload: dict, warnings: list, *, overview: bool = Fals
     if ids == [] and question and reply.get("missing_information"):
         # A strong text match merits a second look, never an automatic answer.
         terms = {term for term in tokenize(question) if len(term) >= 4 and term.isalpha()}
+        if system == SINGLE_FACT_PROMPT:
+            terms.update(re.findall(r"\b(?:19|20)\d{2}\b", question))
         matches = [i for i, text in valid.items() if len(terms.intersection(tokenize(text))) >= 3]
         if matches:
             warnings.append("Rechecked an abstention against matching passages.")
@@ -143,7 +150,8 @@ def _question(system: str, question: str, chunks: list[dict],
               warnings: list, previous: str = "", trace: dict | None = None) -> tuple[list, list]:
     passages = _passages(chunks)
     metric = single_measure(question)
-    if metric:
+    if metric or (re.match(r"how much (?:funding|capital)\b", question.strip(), re.I)
+                  and not re.search(r"\b(?:and|or|versus|difference|change)\b", question, re.I)):
         system = SINGLE_FACT_PROMPT
     elif re.match(r"who (?:is|was|are|were)\b", question.strip(), re.I) and not re.search(
         r"\b(?:and|or)\b", question, re.I

@@ -57,7 +57,11 @@ def focus(question: str, passages: dict, metric: str | None) -> dict:
         text = " ".join(quote.split())
         if chunk["kind"] != "text" or measures(text) != {metric} or not compatible(question, metric, text):
             continue
-        if set(YEAR.findall(text)) != years or not CURRENCY.search(text) or not re.search(r"\d", YEAR.sub("", text)):
+        periods = set(YEAR.findall(text))
+        # A forecast sentence can give several years together. Keep the full comparison.
+        if periods != years and not (years and years <= periods and FORECAST.search(question)):
+            continue
+        if not CURRENCY.search(text) or not re.search(r"\d", YEAR.sub("", text)):
             continue
         if set(QUARTER.findall(text.lower())) != set(QUARTER.findall(question.lower())):
             continue

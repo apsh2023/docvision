@@ -463,9 +463,19 @@ def test_no_cell_hint_for_ambiguous_measure():
     assert not table_cell("Revenue in 2030?", "revenue", chunk)
 
 
+def test_forecast_selection_keeps_the_whole_multi_year_sentence(document, model):
+    forecast = "Management projects revenue of EUR 7 million in 2032 and EUR 9 million in 2033."
+    document["pages"][0]["raw_text"] = forecast
+    model.return_value = {"passage_ids": [1]}
+    result = analyze_document(document, mode="question", question="What revenue is projected for 2032?")
+    assert len(json.loads(model.call_args.args[0])["passages"]) == 1
+    assert result["claims"][0]["sources"][0]["quote"] == forecast
+
+
 def test_identity_can_abstain_without_a_second_status(document, model):
     model.return_value = {"passage_ids": []}
     result = analyze_document(document, mode="question", question="Who was the auditor?")
+    assert model.call_args.kwargs["response_schema"]["required"] == ["passage_ids"]
     assert result["status"] == "insufficient_information"
     assert result["missing_information"] == ["Who was the auditor?"]
 
