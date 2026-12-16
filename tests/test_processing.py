@@ -22,15 +22,15 @@ def document_with(*texts):
     }
 
 
-@pytest.mark.parametrize("filename,count,source,quote", [
-    ("annual_report.pdf", 5, 2, "SEK 3.4 million"),
-    ("business_plan.pdf", 5, 4, "SEK 19 million in 2027"),
-    ("due_diligence_report.pdf", 4, 2, "22%"),
-    ("investment_memo.pdf", 4, 3, "SEK 40 million"),
-    ("pitch_deck.pdf", 8, 7, "SEK 8 million"),
+@pytest.mark.parametrize("filename,count", [
+    ("annual_report.pdf", 5),
+    ("business_plan.pdf", 5),
+    ("due_diligence_report.pdf", 4),
+    ("investment_memo.pdf", 4),
+    ("pitch_deck.pdf", 8),
 ])
 @pytest.mark.parametrize("fallback", [False, True])
-def test_sample_evidence(filename, count, source, quote, fallback):
+def test_sample_evidence(filename, count, fallback):
     if fallback:
         with patch("src.data_ingestion._docling_pages", side_effect=ImportError):
             original = ingest_pdf(SAMPLES / filename)
@@ -52,9 +52,9 @@ def test_sample_evidence(filename, count, source, quote, fallback):
         for key in before:
             assert after[key] == before[key]
         assert after["cleaned_text"].split() == before["raw_text"].split()
-    evidence = result["pages"][source - 1]["cleaned_text"]
-    assert quote in " ".join(evidence.split())
-
+    assert result["cleaned_character_count"] == sum(
+        len(page["cleaned_text"]) for page in result["pages"]
+    )
 
 
 def test_normalization_and_paragraphs():

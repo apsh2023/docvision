@@ -9,7 +9,7 @@ from src.agents.analyst_agent import MAX_REQUEST_BYTES, analyze_document
 from src.llm_service import LLMError
 from src.prompts import FOCUS
 
-RAW = "Revenue was SEK 3.4\nmillion in 2025."
+RAW = "Revenue was EUR 7.65\nmillion in 2023."
 FORECAST = "Management projects -2.5% growth in 2027."
 CLAIM = {"page": 1, "quote": RAW.replace("\n", " ")}
 
@@ -75,7 +75,7 @@ def test_invalid_response(document, model, bad):
 @pytest.mark.parametrize("bad", [
     None, {}, {"page": True, "quote": RAW}, {"page": 3, "quote": RAW},
     {"page": 2, "quote": RAW}, {"page": 1, "quote": ""},
-    {"page": 1, "quote": "Revenue was SEK 34 million in 2025."},
+    {"page": 1, "quote": "Revenue was EUR 76.5 million in 2023."},
 ])
 def test_invalid_selection_withholds_claims(document, model, bad):
     model.return_value["claims"].append(bad)

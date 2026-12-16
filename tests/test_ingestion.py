@@ -9,11 +9,11 @@ from src import data_ingestion as ingestion
 
 SAMPLES = Path(__file__).resolve().parents[1] / "data" / "samples"
 CASES = [
-    ("annual_report.pdf", 5, 2, "SEK 3.4 million"),
-    ("business_plan.pdf", 5, 4, "SEK 19 million in 2027"),
-    ("due_diligence_report.pdf", 4, 2, "22%"),
-    ("investment_memo.pdf", 4, 3, "SEK 40 million"),
-    ("pitch_deck.pdf", 8, 7, "SEK 8 million"),
+    ("annual_report.pdf", 5),
+    ("business_plan.pdf", 5),
+    ("due_diligence_report.pdf", 4),
+    ("investment_memo.pdf", 4),
+    ("pitch_deck.pdf", 8),
 ]
 
 
@@ -21,9 +21,9 @@ def fail_conversion(path):
     raise RuntimeError("Simulated conversion failure")
 
 
-@pytest.mark.parametrize("filename,count,source,quote", CASES)
+@pytest.mark.parametrize("filename,count", CASES)
 @pytest.mark.parametrize("parser", ["docling", "pypdf"])
-def test_samples(monkeypatch, filename, count, source, quote, parser):
+def test_samples(monkeypatch, filename, count, parser):
     if parser == "pypdf":
         monkeypatch.setattr(ingestion, "_docling_pages", fail_conversion)
     else:
@@ -37,22 +37,21 @@ def test_samples(monkeypatch, filename, count, source, quote, parser):
     pages = result["pages"]
     assert [p["page_number"] for p in pages] == list(range(1, count + 1))
     assert all(p["raw_text"].strip() for p in pages)
-    assert quote in " ".join(pages[source - 1]["raw_text"].split())
+    reference_pages = [p.extract_text() for p in PdfReader(path).pages]
+    for page, source in zip(pages, reference_pages, strict=True):
+        assert page["raw_text"].split() == source.split()
 
     if parser == "pypdf":
         assert "Docling failed" in result["warnings"][0]
-        assert [p["raw_text"] for p in pages] == [
-            p.extract_text() for p in PdfReader(path).pages
-        ]
+        assert [p["raw_text"] for p in pages] == reference_pages
     else:
         assert all(p["blocks"][0]["bbox"] for p in pages)
         if filename == "annual_report.pdf":
-            assert pages[1]["tables"] == [[
-                ["SEK million", "2024", "2025"],
-                ["Revenue", "10.6", "12.5"],
-                ["Operating expenses", "8.2", "9.1"],
-                ["Operating profit", "2.4", "3.4"],
-            ]]
+            # Check table shape and cell order against independently extracted rows.
+            table, = pages[1]["tables"]
+            assert len(table) == 4 and all(len(row) == 3 for row in table)
+            rows = reference_pages[1].splitlines()[-4:]
+            assert table == [row.rsplit(maxsplit=2) for row in rows]
             assert any("inferred" in warning for warning in result["warnings"])
 
 
