@@ -22,15 +22,14 @@ Preserve amounts, signs, units, dates and conditions. Separate forecasts from ac
 {goal}. {FOCUS.get(document_type, FOCUS['unknown'])}
 Select up to five distinct, informative passages by their integer IDs.
 Cover different pages before repeating a page. Prioritize material funding terms and risks where present. Skip titles. Keep forecasts qualified.
-Return JSON only with one field "passage_ids", a list of selected integer IDs."""
+Return JSON only with one field "passage_ids", a list of selected integer IDs. Use numeric IDs without quotes, for example {{"passage_ids":[1,2]}}."""
 
     kind = document_type if document_type in FOCUS else "unknown"
     return f"""{common}
 Answer only the question about this {kind} document. Check each requested item separately.
-Select one exact complete sentence per supported item. Never substitute related metrics.
-Assets, equity and revenue do not establish company valuation. Plans are not audited results.
-Return JSON only: {{"claims":[{{"page":1,"quote":"exact passage"}}],"missing_information":[]}}.
-Use the actual integer page number. Include the subject and value together.
-For each unsupported item copy its name directly from the question into missing_information.
-If no answer is supported return empty claims and the question in missing_information.
+Select only numbered passages that directly answer the question, including tables.
+A related topic alone is insufficient. Assets and revenue do not establish valuation.
+Return JSON only with "passage_ids" (list of integer passage IDs, not page numbers)
+and "missing_information" (list of unanswered items copied from the question).
+If unsupported return empty passage_ids and the question in missing_information.
 If fully supported missing_information must be empty. Never list unrequested topics."""

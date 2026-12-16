@@ -17,7 +17,7 @@ CLAIM = {"page": 1, "quote": RAW.replace("\n", " ")}
 @pytest.fixture
 def document():
     return {
-        "document_type": "annual_report",
+        "document_name": "sample.pdf", "document_type": "annual_report",
         "page_count": 2,
         "pages": [
             {"page_number": 1, "raw_text": RAW},
@@ -28,7 +28,11 @@ def document():
 
 @pytest.fixture
 def model():
-    with patch("src.llm_service.generate_json") as mock:
+    def vectors(texts, **kwargs):
+        return [[1.0] * 768 for _ in texts]
+
+    with (patch("src.llm_service.embed_texts", side_effect=vectors),
+          patch("src.llm_service.generate_json") as mock):
         mock.return_value = {"claims": [CLAIM], "missing_information": []}
         yield mock
 
@@ -39,7 +43,7 @@ def test_summary_focus_and_original_evidence(document, model, kind):
     document["document_type"] = kind
     result = analyze_document(document)
     assert result["status"] == "answered"
-    assert result["claims"][0]["sources"] == [{"page_number": 1, "quote": RAW}]
+    assert result["claims"][0]["sources"] == [{"page_number": 1, "quote": RAW, "chunk_id": result["retrieval"]["selected_ids"][0]}]
     assert FOCUS[kind] in model.call_args.kwargs["system_prompt"]
     assert json.loads(model.call_args.args[0])["passages"] == {"1": "Page 1: " + RAW, "2": "Page 2: " + FORECAST}
 
@@ -145,4 +149,97 @@ def test_compound_failure_is_technical(document, model):
 def test_string_page_and_preserved_whitespace(document, model):
     model.return_value = {"claims": [dict(CLAIM, page="1")], "missing_information": []}
     result = analyze_document(document, mode="question", question="Revenue?")
-    assert result["claims"][0]["sources"] == [{"page_number": 1, "quote": RAW}]
+    assert result["claims"][0]["sources"] == [{"page_number": 1, "quote": RAW, "chunk_id": result["retrieval"]["selected_ids"][0]}]
+
+
+def test_question_uses_only_three_selected_chunks(document, model):
+    document["pages"] += [{"page_number": i, "raw_text": f"Section {i} details."} for i in (3, 4)]
+    document["page_count"] = 4
+    model.return_value = {"passage_ids": [1], "missing_information": []}
+    result = analyze_document(document, mode="question", question="Revenue?", session_id="alpha")
+    trace = result["retrieval"]
+    assert trace["session_id"] == "alpha" and trace["total_chunks"] == 4
+    hits = trace["searches"][0]["hits"]
+    assert [h["rank"] for h in hits] == [1, 2, 3]
+    assert hits[0]["semantic_rank"] == hits[0]["bm25_rank"] == 1
+    assert result["claims"][0]["sources"][0]["chunk_id"] == hits[0]["chunk_id"]
+    assert "Section 4" not in model.call_args.args[0]
+    assert result["warnings"]
+
+
+def test_reject_unretrieved_same_page_text(document, model):
+    parts = [str(i) + " revenue " + "x" * 420 + "." for i in range(4)]
+    document["pages"] = [{"page_number": 1, "raw_text": " ".join(parts)}]
+    document["page_count"] = 1
+    model.return_value = {"claims": [{"page": 1, "quote": parts[-1]}], "missing_information": []}
+    result = analyze_document(document, mode="question", question="Revenue?")
+    assert parts[-1] not in model.call_args.args[0]
+    assert "verify" in result["error"] and not result["claims"]
+
+
+def test_failed_embeddings_are_not_missing_information(document, model):
+    with patch("src.llm_service.embed_texts", side_effect=LLMError("offline")):
+        result = analyze_document(document, mode="question", question="Revenue?")
+    assert result["status"] == "error" and "Retrieval failed" in result["error"]
+    assert not result["missing_information"]
+    model.assert_not_called()
+
+
+def test_document_and_session_scope(document, model):
+    def run(session):
+        return analyze_document(document, mode="question", question="Revenue?",
+                                session_id=session)["retrieval"]
+    first = run("a")
+    second = run("b")
+    assert first["document_id"] == second["document_id"]
+    assert set(first["selected_ids"]).isdisjoint(second["selected_ids"])
+    document["pages"][1]["raw_text"] = "Different outlook."
+    changed = run("a")
+    assert changed["document_id"] != first["document_id"]
+    assert set(changed["selected_ids"]).isdisjoint(first["selected_ids"])
+
+
+def test_summary_batches_include_last_page(document, model):
+    document["page_count"] = 8
+    document["pages"] = [{"page_number": i, "raw_text": f"Section {i} " + "z" * 600}
+                         for i in range(1, 9)]
+    def select(content, **kwargs):
+        assert len((content + kwargs["system_prompt"]).encode()) <= MAX_REQUEST_BYTES
+        return {"passage_ids": [int(list(json.loads(content)["passages"])[-1])]}
+    model.side_effect = select
+    result = analyze_document(document)
+    assert model.call_count > 1
+    assert len(result["retrieval"]["selected_ids"]) == 8
+    assert result["claims"][-1]["sources"][0]["page_number"] == 8
+
+
+def test_key_information_searches_multiple_topics(document, model):
+    model.return_value = {"passage_ids": [1]}
+    result = analyze_document(document, mode="key_information")
+    assert len({s["query"] for s in result["retrieval"]["searches"]}) == 3
+
+
+@pytest.mark.parametrize("ids", [[True], [-1], [3], ["1"]])
+def test_bad_question_ids(document, model, ids):
+    model.return_value = {"passage_ids": ids, "missing_information": []}
+    result = analyze_document(document, mode="question", question="Revenue?")
+    assert result["status"] == "error" and not result["claims"]
+
+
+def test_table_ids_restore_raw_source(document, model):
+    raw = "EUR\n2022\n2023\nProfit\n-2\n3"
+    document["pages"][0].update(raw_text=raw, tables=[[["EUR", "2022", "2023"], ["Profit", "-2", "3"]]])
+    model.return_value = {"passage_ids": [1], "missing_information": []}
+    result = analyze_document(document, mode="question", question="Profit?")
+    assert "Profit | -2 | 3" in model.call_args.args[0]
+    assert result["claims"][0]["sources"][0]["quote"] == raw
+
+
+def test_limited_abstention_has_coverage_warning(document, model):
+    document["pages"] += [{"page_number": i, "raw_text": f"Section {i}."} for i in (3, 4)]
+    document["page_count"] = 4
+    model.return_value = {"passage_ids": [], "missing_information": ["Unknown"]}
+    result = analyze_document(document, mode="question", question="Who founded the company?")
+    assert result["status"] == "insufficient_information" and result["warnings"]
+    assert result["missing_information"] == ["Who founded the company?"]
+    assert result["claims"] == []

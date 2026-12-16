@@ -1,5 +1,38 @@
 # DocVision retrieval evaluation
 
+## Task 8H — Agent A integration
+
+Local smoke test using the five synthetic PDFs with known document types supplied
+manually. Each question used three Nomic candidates, up to three BM25 candidates
+and three final RRF hits (k = 60). Qwen2.5:3b selected passages. Times cover one
+analysis call including chunking, any indexing, retrieval and generation, excluding
+PDF parsing and processing. The final overview prompt was retested separately.
+
+| PDF | Request | Status | Cited pages | Seconds |
+|---|---|---|---|---:|
+| Annual report | How much cash did operations generate? | answered | 4 | 3.08 |
+| Annual report | Who is the chief scientist? | insufficient_information | none | 1.90 |
+| Annual report | Compare operating profit for 2024 and 2025 | partial_answer | 2 | 10.88 |
+| Business plan | What sales channels does the company plan to use? | answered | 3 | 2.22 |
+| Investment memo | What is the proposed pre-money valuation? | answered | 3 | 2.27 |
+| Due diligence | What legal risks appear in customer agreements? | answered | 4 | 2.39 |
+| Pitch deck | How much capital is the company raising? | answered | 7 | 2.22 |
+| Pitch deck | Summary across all eight chunks | answered | 1, 2, 3, 4, 6, 7, 8 | 2.93 |
+| Pitch deck | Key information across three topic searches | answered | 7, 8 | 9.09 |
+
+All 20 returned source quotations matched the selected original chunks and pages.
+This checks provenance only. The table comparison returned both periods but also
+marked the question unresolved. The abstention applies to the selected evidence
+only. Key information selected six distinct chunks but cited only two pages.
+
+Earlier runs rejected a paraphrased table quote, missed the sales answer and
+rejected quoted numeric IDs in a summary. Numbered passages, explicit table
+columns and an example JSON format improved those cases. Invalid IDs still
+produce errors. Outputs can vary. Long passages may exceed the request budget.
+No unseen-document or independent evaluator testing was performed.
+
+Regression suite completed with 254 passes in 14.59 seconds.
+
 ## Task 8G — Controlled retrieval benchmark
 
 **Recommendation:** keep three candidates per retriever, RRF k = 60 and
