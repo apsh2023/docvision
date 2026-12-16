@@ -255,6 +255,10 @@ def workspace() -> None:
     sid = state.info["session_id"]
     kind = state.info["classification"]["document_type"]
     st.title(label(kind) if kind != "unknown" else "Investment overview")
+    if state.info.get("banner"):
+        notice, masthead = state.info["banner"]
+        st.text(masthead)
+        st.caption(notice)
     choices = {"Overview": "summary", "Key information": "key_information",
                "Ask about this company": "question"}
     choice = st.segmented_control("View", list(choices), default="Overview",

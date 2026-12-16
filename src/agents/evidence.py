@@ -71,8 +71,28 @@ def _link_tables(chunks: list[dict]) -> None:
         table["context"] = notes
 
 
+def repeated_banner(pages: list[dict]) -> tuple[str, str] | None:
+    """Recognise a recurring notice, page counter and identical report masthead."""
+    if len(pages) < 2:
+        return None
+    banner = None
+    for page in pages:
+        lines = page["raw_text"].strip().splitlines()
+        if len(lines) < 4:
+            return None
+        notice, number, title = (line.strip() for line in lines[:3])
+        if (number != str(page["page_number"]) or not _MASTHEAD.search(title)
+                or not re.match(r"^(?:synthetic|confidential|draft|illustrative)\b", notice, re.I)
+                or re.search(r"[\d%$]", notice) or _CONVENTION.search(notice + " " + title)
+                or _unsafe(notice + " " + title) or (banner and banner != (notice, title))):
+            return None
+        banner = (notice, title)
+    return banner
+
+
 def prepare_evidence(chunks: list[dict], pages: list[dict], warnings: list[str]) -> list[dict]:
     """Build a request-local view. Discard directive tails through the end of their page."""
+    banner = repeated_banner(pages)
     headers, footers = Counter(), Counter()
     for page in pages:
         lines = page["raw_text"].strip().splitlines()
@@ -88,6 +108,9 @@ def prepare_evidence(chunks: list[dict], pages: list[dict], warnings: list[str])
         raw = original["raw_text"]
         if original["kind"] == "text":
             lines = raw.splitlines(keepends=True)
+            if (banner and not original["start_offset"] and len(lines) > 3
+                    and [line.strip() for line in lines[:3]] == [banner[0], str(page), banner[1]]):
+                lines = lines[3:]
             first, last = lines[0].strip(), lines[-1].strip()
             footer = _footer(last, page)
             if (footer and footers[footer] > 1

@@ -95,6 +95,24 @@ The reviewer and metric findings were particularly valuable: I learned to inspec
 
 I used Codex for implementation, debugging and test execution, with incremental tasks, manual Git checkpoints and review of actual results. I used live local-model experiments and manual UI testing alongside automated tests. The latest confirmed diagnostic checkpoint had 442 passing tests, yet manual testing still exposed reliability problems.
 
+### Manual UI test — the same revenue figure across three views
+
+I uploaded the five-page synthetic [annual report](../data/samples/annual_report.pdf) to DocVision. Preparation took 33.5 seconds and the application correctly classified it as an annual report. I then checked the same financial fact in all three views.
+
+| View | What I observed | Result for 2025 revenue |
+|---|---|---|
+| Overview | The executive summary showed SEK 12.5 million and marked the findings as supported by cited evidence. | Passed |
+| Key information | The financial performance section showed SEK 12.5 million and linked Source 1 to page 2. | Passed |
+| Ask about this company | I asked “What was the annual revenue in 2025?” The application displayed “Unsupported answer · Withheld” and repeated the question under “For further investigation”. | Failed |
+
+I checked the income statement on page 2 of the original PDF. It states “Annual revenue in 2025 was SEK 12.5 million.”
+
+The application withheld an answer it could not verify, but the question was answerable. Both Key information and Ask about this company displayed a limited-coverage warning, so that warning alone does not explain the different outcomes. The screenshot does not show the candidate answer or the expanded review notes. I cannot confirm whether this run repeated the earlier passage-selection problem or failed at another stage.
+
+**Acceptance remains open.** On a repeat test, I would capture the selected passages, candidate claims and reviewer reasons. A pass requires the correct revenue, currency, unit and year with a verifiable quotation from page 2.
+
+### Remaining work
+
 My priority is a useful, interactive interface with three working analysis modes, traceable sources and honest missing-information responses. Final acceptance testing remains pending. Reviewer consistency, claim-level evaluation coverage and partial-answer reliability are not yet established as resolved.
 
 For a future version, I would investigate independent reviewer retrieval, bounded corrective feedback and stronger financial checks. I would measure their benefit before adding architectural complexity.

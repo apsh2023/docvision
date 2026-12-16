@@ -6,6 +6,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from src.agents.analyst_agent import PreparedEvidence, analyze_document
+from src.agents.evidence import repeated_banner
 from src.agents.reviewer_agent import evaluate_answer
 from src.data_ingestion import ingest_pdf
 from src.data_processing import process_document
@@ -89,6 +90,7 @@ class DocumentPipeline:
                 warnings.append(classification["explanation"])
             document["document_type"] = classification["document_type"]
             self._metadata = {
+                "banner": repeated_banner(document["pages"]),
                 **evidence.scope, "document_name": document["document_name"],
                 "page_count": document["page_count"], "parser": document["parser"],
                 "chunk_count": len(evidence.original), "classification": classification,
