@@ -31,10 +31,10 @@ def _classification_input(evidence: PreparedEvidence, warnings: list) -> dict:
 def _decision(candidate: dict, review: dict) -> tuple[str, str]:
     """Fail closed. Only supported, independently validated content can be released."""
     status = candidate["status"]
-    if review.get("status") == "unsupported" or review.get("flagged_claims"):
-        return "validation_failed", "unsupported"
     if review.get("review_status") != "ok" or review.get("status") == "error":
         return "error", "evaluation_failed"
+    if review.get("status") == "unsupported" or review.get("flagged_claims"):
+        return "validation_failed", "unsupported"
     if review.get("evidence_for_missing") is not False:
         return "validation_failed", "needs_review"
     if status == "insufficient_information":

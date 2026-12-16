@@ -1,5 +1,81 @@
 # DocVision retrieval evaluation
 
+## Task 12B — Agent B evidence evaluation
+
+The original reviewer serialized all selected passages and claims into a single 3,300-byte
+request. The business plan and pitch deck exceeded that budget. Ragas adds its own prompt
+overhead, and the pitch deck also exceeded its faithfulness budget. The previous missing-item
+check mixed the full question with the supported claim and the missing item. Limited coverage
+also produced blocking feedback, even for an otherwise valid partial answer.
+
+The reviewer checks every factual claim against its complete cited passages from the active
+selection. Shared passages are included once per group. Each request uses consecutive local claim IDs and distinct P-prefixed passage labels.
+Only exact local verdict IDs are accepted and mapped back to original claim IDs.
+Requests that fit stay together. Oversized reviews use groups of up to three complete claims
+under the same byte ceiling. A claim and its linked sources are never split. Ragas splits a
+group on reported overflow only. Successful scores from a split remain binding. The minimum
+valid score for each metric is reported, with faithfulness required to equal 1 and relevancy
+required to exceed 0. No averaging or approval by score alone. Malformed results, failed
+metrics and indivisible oversized inputs prevent release. Explicit financial mismatches and
+contradictory amounts in otherwise identical monetary statements are flagged across groups.
+
+Each missing item is independently checked against all selected passages, including uncited
+ones. Positive gap findings still block release. Limited coverage stays visible as a warning
+and does not imply absence from the complete document. No additional retrieval is performed.
+
+### Sequential live runs
+
+All timings below exclude preparation. Numbers are from local Ollama runs on synthetic PDFs,
+with no reference answers. All rows passed Python validation. Scores are minimum faithfulness
+and answer relevancy. Relevancy for broad summary tasks does not measure document coverage.
+
+| Case | Result | References | Scores | Seconds |
+| --- | --- | ---: | --- | ---: |
+| Annual report overview | Supported | 7 | 1 / 0.3965 | 75.09 |
+| Investment memo overview | Supported | 6 | 1 / 0.4184 | 50.06 |
+| Due diligence overview | Supported | 6 | 1 / 0.4078 | 45.18 |
+| 2025 annual revenue | SEK 12.5 million on page 2 | 1 | 1 / 0.7824 | 22.12 |
+| Revenue and auditor twice | Verified revenue, auditor unresolved | 1 each | 1 / 0.7113 | 64.28, 47.81 |
+| Auditor only | Abstained with limited evidence | 0 | Not applicable | 30.92 |
+| Unseen financial report | CHF 530 thousand operating profit, p. 1 | 1 | 1 / 0.9256 | 20.12 |
+| Unseen business plan | Projected EUR 6 million revenue, p. 1 | 1 | 1 / 0.9025 | 22.49 |
+
+The above checks were made during development, before the final identifier change. Earlier
+byte-only grouping cleared the original overflow but rejected business-plan claim 5 twice.
+A smaller group then rejected claim 6. The model gave no reason. A pitch deck run produced
+a malformed verdict. The final implementation uses distinct passage labels and maps local
+verdict IDs to original claim IDs. There are no automatic retries on an adverse judgment.
+
+### Final sequential repeats
+
+| Case | Outcome | Python | Faithfulness / relevancy | Seconds |
+| --- | --- | --- | --- | ---: |
+| Business plan, first | Verified in 3 groups | Passed, 7 references | 1 / 0.4360 | 105.28 |
+| Business plan, repeat | Verified in 3 groups | Passed, 7 references | 1 / 0.4360 | 83.60 |
+| Pitch deck, first | Withheld for metric disagreement | Passed, 7 references | 0 / 0.4049 | 84.59 |
+| Revenue and auditor, first | Agent A contradiction after retry | Not reached | Not run | 7.32 |
+| Pitch deck, repeat | Claim 8 rejected and metric disagreement | Passed, 8 references | 0 / 0.4049 | 90.85 |
+| Revenue and auditor, repeat | Agent A contradiction after retry | Not reached | Not run | 4.72 |
+
+Business-plan inputs were 1,907, 2,280 and 1,078 bytes. Pitch-deck inputs were 1,733, 2,047
+and 1,182 bytes on the first run, then 1,733, 2,090 and 1,646 bytes. No context failure occurred.
+In the last pitch-deck run the first metric group scored zero for faithfulness and the other
+two scored one. The local reviewer also omitted the expansion claim in the last group.
+It gave no explanation. Earlier development runs verified the pitch deck in 85.74 and 64.34 s,
+but neither final repeat released it. The model's disagreement remains unresolved.
+
+Two isolated partial-answer checks controlled only Agent A's passage selections. Retrieval,
+validation, Agent B and Ragas ran locally. Both released the verified page 2 revenue with the
+auditor unresolved and limited coverage visible. Faithfulness was 1.0, relevancy 0.7113 and
+0.7056, elapsed times 30.43 and 20.37 s. These were not end-to-end successes.
+
+The complete suite passed 437 tests in 71.55 s, with one upstream deprecation warning.
+Ollama reported a 4,096-token Qwen context and 2,048-token Nomic context. Loaded model sizes
+were about 2.17 GB and 0.39 GB with zero reported VRAM. These are not peak system RAM measurements.
+Additional sequential model calls increase latency. Monetary conflict detection does not reconcile
+different wording, accounting bases or equivalent units. A single oversized claim or gap passage
+still fails explicitly. No model changes, independent retrieval or corrective loop were added.
+
 ## Task 12A.2 — Question selection and consistency
 
 The Task 12A.1 reproduction selected revenue, operating profit and a table, while marking the

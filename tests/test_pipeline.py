@@ -105,7 +105,7 @@ def test_partial_answer(app):
     token = app.prepare("doc")["session_id"]
     llm_service.generate_json.side_effect = [
         {"passage_ids": [1], "missing_information": ["valuation"]},
-        {"supported": [1], "gap_found": False}]
+        {"supported": [1], "gap_found": False}, {"supported": [], "gap_found": False}]
     result = app.analyze(session_id=token, mode="question", question="Cash and valuation?")
     assert result["status"] == "partial_answer" and result["missing_information"] == ["valuation"]
     assert result["verification_status"] == "verified_partial" and result["claims"]
