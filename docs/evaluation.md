@@ -1,5 +1,97 @@
 # DocVision retrieval evaluation
 
+## Tasks 9A–9C — Reference-free local evidence evaluation
+
+### 9A. Compatibility and confidentiality
+
+Windows x64, Python 3.10.7, Ollama 0.40.22, Ragas 0.4.4. Reviewed pip's
+wheel-only resolution before installing in the project virtual environment.
+`pip check` returned no broken requirements before or after installation.
+Ragas requires LangChain and provider SDKs transitively. No orchestration or
+cloud provider is configured. The optional evaluator sets Ragas tracking off,
+Hugging Face offline mode, telemetry opt-outs and tracing flags before the first
+Ragas import. Verified Ragas do_not_track() returned true. A Python socket
+audit hook rejected non-loopback connections during the final manual trial.
+The first diagnostic blocked Windows asyncio's local socket pair as well. The
+repeat allowed loopback, including ephemeral ports used by asyncio. This is a
+process-level test, not a system-wide network audit.
+
+Qwen2.5:3b returned JSON and Nomic v1.5 produced 768 dimensions. Ollama reported
+2,168,371,280 and 389,577,440 loaded bytes respectively, zero GPU bytes and
+4096/2048 context sizes. These are model sizes, not peak process RAM.
+The first timed Ragas import took 7.23 s. No models were downloaded.
+
+### 9B. Metrics
+
+The pinned Ragas collections run with explicit adapters to the existing
+loopback-only Ollama service. No answer key, reference field, default provider,
+persistent vector store or Ragas dataset is used. Faithfulness decomposes an
+answer and tests its statements against selected evidence. Answer Relevancy
+uses a single generated question (strictness 1) and Nomic cosine similarity
+to keep CPU cost low. This is noisier than averaging several samples.
+Reference-free context precision exists in this release but was not enabled:
+it measures context utility relative to the generated answer and would require
+more model calls. Neither score measures document-wide coverage.
+
+On a synthetic probe using the same evidence and a changed revenue amount,
+Faithfulness returned 1.0 and 0.0. Both relevancy scores were 0.886. Earlier
+attempts echoed schemas or misjudged a verbatim statement. The final prompts
+omit few-shot examples and use compact output descriptions. A missing package,
+timeout, malformed output, mismatched statement, invalid embedding, nonfinite
+score or oversized request has an explicit status and null score. No claims
+means no applicable scores. The reviewer examines abstention separately.
+
+### 9C. Agent B smoke test
+
+Reused the 8I two-column memo (B), with document type supplied manually.
+Three fresh Agent A calls and one deliberately altered copy. The altered claim
+changed GBP 410 thousand to GBP 987 thousand while keeping the original
+document and cited evidence. No expected answer was supplied to either model.
+Timings below are individual local calls, excluding PDF processing. The first
+review includes metric imports. A dash means not applicable.
+
+| Case | Agent A seconds | Agent B seconds | Faithfulness | Relevancy | Review |
+|---|---:|---:|---:|---:|---|
+| Year-end cash, p. 2 | 5.88 | 21.46 | 1.000 | 0.846 | supported |
+| Altered amount | reused | 17.54 | 0.000 | 0.846 | unsupported |
+| Royalty share, p. 2, licensee unnamed | 7.18 | 16.70 | 1.000 | 0.932 | partial |
+| Lender identity absent | 1.67 | 3.98 | — | — | abstention_consistent |
+
+Qwen's separate semantic review incorrectly marked the altered claim supported.
+The financial token check flagged claim 1 and Faithfulness also rejected the
+amount. The two relevancy scores were identical. The supported 38% share did
+not establish the licensee's name. No claims were generated for the lender.
+Both eligible chunks were available for the abstention. With incomplete
+coverage the reviewer asks for review instead of establishing absence.
+
+This is a small regression trial, not a reliability estimate. Agent B rebuilds
+the selected evidence from the active document and session without searching.
+It reviews cited chunk content. It does not independently verify every page
+and quote or release answers. A token match cannot establish sign conventions,
+correct associations, periods or units in a dense table. The same small model
+generates and judges, so errors can be correlated. Earlier development runs
+had a timeout, false rejections, and parsing issues with quoted IDs and sentences.
+Exact echoed keys and one enclosing quote pair are accepted. Mismatches still
+fail. The 3,300-byte prompt budget can prevent evaluation of long summaries.
+No evidence is silently clipped. Metrics remain advisory.
+
+### Reproduce
+
+Use the existing project environment, local models and generated 8I fixtures.
+The manual script prints synthetic claims only. The regression tests mock
+inference and use real metric classes when the optional dependency is installed.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-ragas.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -B -m tests.evaluate_reviewer
+$env:HF_HUB_OFFLINE = '1'
+.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider --tb=short
+```
+
+306 tests passed in 15.02 seconds, including 10 metric and 20 reviewer tests.
+One upstream deprecation warning involved Ragas importing langchain-community.
+
 ## Task 8J — Agent A reliability regression
 
 The five documents from 8I are now known regression fixtures. The comparison
