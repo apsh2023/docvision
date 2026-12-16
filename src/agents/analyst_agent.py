@@ -4,9 +4,10 @@ import json
 import re
 
 from src import llm_service
+from src.agents.evidence import prepare_evidence, source
 from src.chunking import ChunkingError, chunk_document
 from src.prompts import FOCUS, analyst_prompt
-from src.retriever import BM25Index, RetrievalError, SemanticIndex, reciprocal_rank_fusion
+from src.retriever import BM25Index, RetrievalError, SemanticIndex, reciprocal_rank_fusion, tokenize
 
 MAX_REQUEST_BYTES = 3_300
 
@@ -16,8 +17,11 @@ def _error(message: str) -> dict:
 
 
 def _claim(chunk: dict, quote: str) -> dict:
-    source = {"page_number": chunk["page_number"], "chunk_id": chunk["chunk_id"], "quote": quote}
-    return {"text": " ".join(quote.split()), "sources": [source]}
+    context = chunk.get("context", [])
+    text = " ".join(quote.split())
+    if context:
+        text += " (" + " ".join(" ".join(s["quote"].split()) for s in context) + ")"
+    return {"text": text, "sources": [source(chunk, quote), *context]}
 
 
 def _ask(system: str, payload: dict) -> dict:
@@ -32,34 +36,46 @@ def _ask(system: str, payload: dict) -> dict:
 
 def _passages(chunks: list[dict]) -> dict:
     """Assign temporary IDs to contiguous evidence. Keep tables together."""
-    passages = {}
-    starts = [c for c in chunks if c["start_offset"] == 0 and c["kind"] == "text"]
-    header_lines = 0
-    if len(starts) > 1:
-        for row in zip(*(c["raw_text"].splitlines() for c in starts)):
-            if len(set(row)) == 1 or all(line.strip() == str(c["page_number"])
-                                         for line, c in zip(row, starts)):
-                header_lines += 1
-            else:
-                break
-    for chunk in chunks:
-        raw = chunk["raw_text"]
-        if chunk["kind"] == "text":
-            if chunk["start_offset"] == 0 and header_lines:
-                body = "".join(raw.splitlines(keepends=True)[header_lines:])
-                # Keep the shared header available as evidence once.
-                if chunk is starts[0] and body.strip():
-                    header = raw[:len(raw) - len(body)].strip()
-                    if header:
-                        passages[len(passages) + 1] = (chunk, header)
-                raw = body if body.strip() else raw
-            parts = re.split(r"(?<=[.!?])\s+", raw)
-        else:
-            parts = [raw]
-        for part in parts:
-            if part.strip():
-                passages[len(passages) + 1] = (chunk, part.strip())
-    return passages
+    pairs = ((chunk, part) for chunk in chunks for part in chunk["parts"])
+    return dict(enumerate(pairs, 1))
+
+
+def _select(system: str, payload: dict, warnings: list, *, overview: bool = False) -> dict:
+    """One bounded retry on bad local IDs or a contradictory single-item response."""
+    reply = _ask(system, payload)
+    ids = reply.get("passage_ids")
+    if not overview and "passage_ids" not in reply:
+        return reply
+    valid = payload["passages"]
+    invalid = (not isinstance(ids, list)
+               or (overview and not 1 <= len(ids) <= 5)
+               or any(type(i) is not int or i not in valid for i in ids))
+    question = payload.get("question", "")
+    conflict = ids and question and reply.get("missing_information") == [question]
+    if ids == [] and question and reply.get("missing_information"):
+        # A strong text match merits a second look, never an automatic answer.
+        terms = {term for term in tokenize(question) if len(term) >= 4 and term.isalpha()}
+        matches = [i for i, text in valid.items() if len(terms.intersection(tokenize(text))) >= 3]
+        if matches:
+            warnings.append("Rechecked an abstention against matching passages.")
+            subset = {i: valid[i] for i in matches}
+            checked = _ask(system + "\nReview these excerpts for explicit support. "
+                           "If they only mention the topic, keep the question unanswered.",
+                           {**payload, "passages": subset})
+            chosen = checked.get("passage_ids")
+            # JSON object keys are strings. Accept exact echoed subset keys only.
+            keys = {str(i): i for i in subset}
+            if not isinstance(chosen, list) or any(
+                type(i) not in (int, str) or str(i) not in keys for i in chosen
+            ):
+                raise ValueError("Invalid passage selection on recheck.")
+            return {**checked, "passage_ids": [keys[str(i)] for i in chosen]}
+    if invalid or conflict:
+        warnings.append("Rechecked invalid passage IDs or conflicting answer status.")
+        instruction = (f"\nCheck again. Only integer IDs 1 through {len(valid)} exist. "
+                       "Do not mark an answered item missing. If unsupported select nothing.")
+        return _ask(system + instruction, payload)
+    return reply
 
 
 def _label(chunk: dict, quote: str) -> str:
@@ -68,13 +84,19 @@ def _label(chunk: dict, quote: str) -> str:
         grid = [chunk["header"], *chunk["rows"]]
         quote = "\n".join(" | ".join("" if cell is None else str(cell) for cell in row)
                           for row in grid)
+        for note in chunk["context"]:
+            quote += "\n" + note["quote"]
     return f"Page {chunk['page_number']}: {quote}"
 
 
-def _question(system: str, question: str, chunks: list[dict]) -> tuple[list, list]:
+def _question(system: str, question: str, chunks: list[dict],
+              warnings: list, previous: str = "") -> tuple[list, list]:
     passages = _passages(chunks)
     evidence = {key: _label(*value) for key, value in passages.items()}
-    reply = _ask(system, {"question": question, "passages": evidence})
+    payload = {"question": question, "passages": evidence}
+    if previous:
+        payload["previous_question_for_context_only"] = previous
+    reply = _select(system, payload, warnings)
     selections = reply.get("passage_ids", reply.get("claims"))
     missing = reply.get("missing_information")
     if not isinstance(selections, list) or not isinstance(missing, list) or not (selections or missing):
@@ -104,7 +126,7 @@ def _question(system: str, question: str, chunks: list[dict]) -> tuple[list, lis
         for chunk in chunks:
             if chunk["page_number"] != number:
                 continue
-            match = re.search(pattern, chunk["raw_text"])
+            match = next((m for part in chunk["parts"] if (m := re.search(pattern, part))), None)
             if match:
                 # A row without its original labels can misrepresent a reporting period.
                 excerpt = chunk["raw_text"] if chunk["kind"] == "table" else match.group()
@@ -112,13 +134,42 @@ def _question(system: str, question: str, chunks: list[dict]) -> tuple[list, lis
                 break
         else:
             raise ValueError("Cannot verify quotation in retrieved evidence.")
+    if re.search(r"\b(?:who (?:is|was|are|were)|whose|name|named)\b", question, re.I):
+        # A role or a number alone cannot identify a named party.
+        identified = [c for c in claims if _has_name(c["sources"][0]["quote"])]
+        if len(identified) < len(claims):
+            warnings.append("Withheld a selection without an explicit name.")
+        claims = identified
+    if claims and not missing:
+        # Operands do not establish a difference. A percentage alone is not a cash amount.
+        text = " ".join(c["text"] for c in claims)
+        difference = re.search(r"\bdifference between\b", question, re.I)
+        amount = re.search(r"\b(?:how much|how many|amount)\b", question, re.I)
+        only_percent = "%" in text and not re.search(r"\d", re.sub(r"[\d.,]+\s*%", "", text))
+        percentage = re.search(r"\b(?:what|which) percent(?:age)?\b", question, re.I)
+        if ((percentage and not re.search(r"%|\bpercent(?:age)?\b", text, re.I))
+                or (difference and not re.search(r"\b(?:difference|delta|gap)\b", text, re.I))
+                or (amount and only_percent and not re.search(r"percent|%|rate", question, re.I))):
+            missing = [question]
+            warnings.append("Selected figures do not explicitly state the requested result.")
     if claims and any(item.casefold() not in question.casefold() for item in missing):
         missing = [question]
     return claims, missing if claims else [question]
 
 
-def _overview(system: str, chunks: list[dict]) -> list:
-    """Select passages across every batch without splitting or clipping a chunk."""
+def _has_name(quote: str) -> bool:
+    """Conservative check for a proper name, beyond a sentence-initial capital."""
+    for line in quote.splitlines():
+        words = re.findall(r"\b[^\W\d_][\w'-]*", line)
+        if any(w[0].isupper() and not w.isupper() for w in words[1:]):
+            return True
+        if re.search(r"\b(?:named|is|was|by|supplier:|lender:)\s+[A-Z]{2,}\b", line):
+            return True
+    return False
+
+
+def _overview(system: str, chunks: list[dict], warnings: list) -> list:
+    """Select across all batches without clipping individual passages."""
     claims = []
     passages = _passages(chunks)
     batch = {}
@@ -126,7 +177,8 @@ def _overview(system: str, chunks: list[dict]) -> list:
     def select() -> None:
         # Restart IDs within each request so the model only sees consecutive options.
         keys = list(batch)
-        reply = _ask(system, {"passages": dict(enumerate(batch.values(), 1))})
+        payload = {"passages": dict(enumerate(batch.values(), 1))}
+        reply = _select(system, payload, warnings, overview=True)
         ids = reply.get("passage_ids")
         if not isinstance(ids, list) or not 1 <= len(ids) <= 5 or any(
             type(key) is not int or not 1 <= key <= len(keys) for key in ids
@@ -172,34 +224,40 @@ def analyze_document(document: dict, *, mode: str = "summary", question: str = "
         chunks = chunk_document(document, session_id=session_id)
         if len({c["page_number"] for c in chunks}) != document["page_count"]:
             return _error("Unreadable page. Check extraction before analysis.")
+        warnings = []
+        original = chunks
+        chunks = prepare_evidence(original, document["pages"], warnings)
         scope = {key: chunks[0][key] for key in ("session_id", "document_id")}
         selected = set()
         searches, claims, missing = [], [], []
         if queries:
             semantic = SemanticIndex(chunks)
             lexical = BM25Index(chunks)
-        for query in queries:
+        for index, query in enumerate(queries):
+            previous = queries[index - 1] if index and mode == "question" else ""
+            follow_up = previous and re.search(r"\b(?:it|its|their|they|that)\b", query, re.I)
+            search_text = f"{previous} {query}" if follow_up else query
             hits = reciprocal_rank_fusion(
-                semantic.search(query, **scope, top_k=3),
-                lexical.search(query, **scope, top_k=3), **scope, k=60, top_k=3,
+                semantic.search(search_text, **scope, top_k=3),
+                lexical.search(search_text, **scope, top_k=3), **scope, k=60, top_k=3,
             )
             if not hits:
                 raise RetrievalError("No candidates returned. Evidence coverage unknown.")
             evidence = [hit["chunk"] for hit in hits]
             selected.update(c["chunk_id"] for c in evidence)
-            searches.append({"query": query, "hits": [
+            searches.append({"query": search_text, "hits": [
                 {"chunk_id": h["chunk"]["chunk_id"], "page_number": h["chunk"]["page_number"],
                  "rank": h["rank"], "semantic_rank": h["semantic_rank"], "bm25_rank": h["bm25_rank"]}
                 for h in hits
             ]})
             if mode == "question":
-                found, gaps = _question(system, query, evidence)
-                claims.extend(found)
+                found, gaps = _question(system, query, evidence, warnings, previous)
+                claims.extend(c for c in found if c not in claims)
                 missing.extend(gaps)
         if mode != "question":
             evidence = [c for c in chunks if not queries or c["chunk_id"] in selected]
             selected.update(c["chunk_id"] for c in evidence)
-            claims = _overview(system, evidence)
+            claims = _overview(system, evidence, warnings)
     except (ChunkingError, RetrievalError) as exc:
         return _error(f"Retrieval failed: {exc}")
     except (llm_service.LLMError, ValueError) as exc:
@@ -212,10 +270,15 @@ def analyze_document(document: dict, *, mode: str = "summary", question: str = "
 
     status = "answered" if not missing else "partial_answer" if claims else "insufficient_information"
     limited = any(len(search["hits"]) < len(chunks) for search in searches)
+    if limited:
+        warnings.append("Search covered selected chunks only. Missing evidence does not establish "
+                        "absence from the document.")
+    context = {s["chunk_id"] for c in chunks if c["chunk_id"] in selected for s in c.get("context", [])}
+    included = selected | context
     return {
         "status": status, "claims": claims, "missing_information": missing,
-        "retrieval": {**scope, "searches": searches, "total_chunks": len(chunks),
-                      "selected_ids": [c["chunk_id"] for c in chunks if c["chunk_id"] in selected]},
-        "warnings": ["Search covered selected chunks only. Missing evidence does not establish "
-                     "absence from the document."] if limited else [],
+        "retrieval": {**scope, "searches": searches, "total_chunks": len(original),
+                      "context_ids": sorted(context),
+                      "selected_ids": [c["chunk_id"] for c in original if c["chunk_id"] in included]},
+        "warnings": warnings,
     }

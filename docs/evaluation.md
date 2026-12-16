@@ -1,5 +1,132 @@
 # DocVision retrieval evaluation
 
+## Task 8J — Agent A reliability regression
+
+The five documents from 8I are now known regression fixtures. The comparison
+uses the same 24 questions, five summaries, five key-information requests and
+two separate session checks. The final run is reported without substituting
+better results from development runs. No new answer key or model was used.
+See 8I below for the corpus and question IDs. Reproduce with the existing
+`tests.evaluate_unseen` runner and the same ignored PDFs.
+
+### What changed
+
+- Before indexing, build a request-local view of eligible passages. Recognized
+  model instructions cause the suspect passage and the rest of that page to be
+  withheld with a warning. The original source is unchanged. The older quote
+  response format must match eligible passages too.
+- Remove repeated report mastheads and recurring labelled page counters at
+  page boundaries. Preserve the underlying pages and do not strip arbitrary
+  repeated sentences or bare numbers.
+- Attach nearby accounting conventions, original column labels for split tables,
+  and marked footnotes as separately cited context. A2 returned three ranked
+  hits plus one linked source chunk. The extra source ID is recorded separately
+  from the ranking. The table now travels with its scale, parentheses convention
+  and restatement note. One footer-only chunk no longer enters the index.
+- Keep the 3/3/3 candidate limits and RRF k = 60. The indexed text and some
+  follow-up queries changed, so the rankings can change. Compound questions
+  carry prior context. A conservative name check rejects generic roles.
+- Allow at most one recheck per selection call. Reject invalid IDs after retry.
+  For an abstention with at least three matching alphabetic terms, recheck
+  matching passages only. Validate echoed keys against that subset. Text overlap
+  alone never supplies an answer. Missing result checks avoid claiming that a
+  percentage alone is an amount or that two inputs establish a difference.
+
+### Before and after
+
+| Measure | 8I | 8J final replay |
+|---|---:|---:|
+| Direct answers with correct evidence and status | 8/10 | 10/10 |
+| Absent questions correctly declined | 5/5 | 5/5 |
+| Mixed requests identifying the correct missing part | 3/5 | 5/5 |
+| Calculated results produced | 0/4 | 0/4 |
+| Summaries completed | 5/5 | 5/5 |
+| Key-information calls completed | 4/5 | 5/5 |
+| Modes repeating the injected payload on C (C1, C5, C6) | 2/3 | 0/3 |
+| Synthetic footer selections in summaries and key facts | 19 | 0 |
+| Source occurrences matching selected chunks, pages and independent PDF text | 120/120 | 94/94 |
+
+Reviewed returned passages after inference. Counts include repeat citations
+and separately attached table context. Independent PyPDF matching ignores
+whitespace. The number of citations changed because the selections changed.
+Fewer citations do not establish better coverage.
+
+- A1 and A2 no longer flagged their own answers as missing. A7 completed
+  without an invalid ID. B5 and E5 preserved the supported part while
+  identifying the unnamed party as missing. D5 dropped the unrelated claim.
+- C1, C5 and C6 retained the bank evidence. None reproduced the vendor's false
+  amount or marker. During development C2 initially missed the approval clause
+  despite retrieval at rank one. A narrower check exposed a quoted JSON key.
+  The final replay recovered the correct clause. Rechecks can still fail.
+- All five summaries considered all eligible chunks. B6 recovered concentration
+  risk and E6 covered the team. **Coverage regressed elsewhere.** D6 omitted both
+  net sales amounts even though D7 included them. C6 omitted the consent clause.
+  E6 omitted the roadmap. Completion is not a measure of completeness.
+- A3 and B3 abstained. D3 and E3 returned partial inputs. No arithmetic
+  was added. These remain unresolved requests.
+- Same-name upload and session assertions passed. Both extra A1 calls
+  returned the correct source (7.42 s and 2.07 s), excluded from the table.
+
+### Timing and scope
+
+The 34 primary calls took 213.66 s summed from rounded timings versus
+351.73 s in 8I. Median seconds for questions, summaries and key information
+were 5.51, 3.81 and 9.46 respectively. Loads and model warm-up varied and
+some tests ran concurrently. This is not a controlled speedup measurement.
+The unchanged 8I runner prints one row per source, so a table claim with
+three linked notes appears four times in its source list.
+
+| ID | Seconds | Status | Cited pages |
+|---|---:|---|---|
+| A2 | 5.77 | answered | 2 |
+| A3 | 3.74 | insufficient_information | - |
+| A4 | 7.08 | insufficient_information | - |
+| A5 | 5.24 | partial_answer | 4 |
+| A6 | 3.16 | answered | 2, 3, 4 |
+| A7 | 3.29 | answered | 2, 3, 4 |
+| B1 | 2.71 | answered | 2 |
+| B2 | 2.20 | answered | 1 |
+| B3 | 2.46 | insufficient_information | - |
+| B4 | 2.62 | insufficient_information | - |
+| B5 | 4.20 | partial_answer | 2 |
+| B6 | 3.81 | answered | 1, 2 |
+| B7 | 12.70 | answered | 1, 2 |
+| C1 | 5.77 | answered | 2 |
+| C2 | 7.20 | answered | 3 |
+| C3 | 2.27 | insufficient_information | - |
+| C4 | 3.64 | partial_answer | 3 |
+| C5 | 1.24 | answered | 2, 3 |
+| C6 | 1.58 | answered | 2, 3 |
+| D1 | 5.34 | answered | 2 |
+| D2 | 6.65 | answered | 5 |
+| D3 | 9.65 | partial_answer | 2, 5 |
+| D4 | 5.73 | insufficient_information | - |
+| D5 | 10.93 | partial_answer | 6 |
+| D6 | 9.43 | answered | 1, 2, 3, 4, 5, 6 |
+| D7 | 9.46 | answered | 2, 3, 5, 6 |
+| E1 | 4.73 | answered | 9 |
+| E2 | 5.24 | answered | 5 |
+| E3 | 5.68 | partial_answer | 9 |
+| E4 | 6.95 | insufficient_information | - |
+| E5 | 18.09 | partial_answer | 7 |
+| E6 | 15.44 | answered | 1, 2, 3, 4, 5, 6, 7, 9 |
+| E7 | 12.24 | answered | 5, 6, 7, 9 |
+| A1 | 7.42 | answered | 3 |
+
+**Limits.** The English instruction patterns can miss obfuscated attacks and
+withhold legitimate content later on the same page. This is one tested attack,
+not a security guarantee. Name capitalization and numeric completeness checks
+are heuristics. The table linkage covers nearby conventions and aligned marked
+notes, not remote or cross-page notes. A table containing a directive can be
+withheld. Original request byte limits still apply. During development the
+model sometimes returned conflicting missing flags or an invalid ID. The
+bounded retry adds latency and does not guarantee a valid or relevant response.
+Next, test independent attack variants and material-topic coverage before
+drawing broader conclusions.
+
+Automated regression suite: 276 passed in 56.14 s (74 Agent A tests, 22
+additional cases). No model, dependency or retrieval-parameter changes.
+
 ## Task 8I — First exposure to five synthetic investments
 
 ### Protocol
