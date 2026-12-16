@@ -54,6 +54,38 @@ def _request(connection: HTTPConnection, path: str, payload: dict | None = None)
     return result
 
 
+def _require_local_model(connection: HTTPConnection, model: str) -> None:
+    # Inspect raw tags before sending content, including Ollama's remote markers.
+    models = _request(connection, "/api/tags").get("models")
+    if not isinstance(models, list):
+        raise LLMError("Invalid Ollama model list.")
+    installed = next(
+        (m for m in models if isinstance(m, dict) and m.get("name") == model), None
+    )
+    if not installed or installed.get("remote_host") or installed.get("remote_model"):
+        raise LLMError("Configured model unavailable locally.")
+
+
+def embed_texts(texts: list[str], *, model: str) -> list:
+    """Embed a batch locally. Reject oversized inputs instead of clipping evidence."""
+    if not model or model.lower().endswith(("-cloud", ":cloud")):
+        raise LLMError("Select an installed local embedding model.")
+    try:
+        with closing(_connection()) as connection:
+            _require_local_model(connection, model)
+            result = _request(connection, "/api/embed", {
+                "model": model, "input": texts, "truncate": False,
+            })
+    except TimeoutError:
+        raise LLMError("Local embedding request timed out.") from None
+    except (OSError, HTTPException):
+        raise LLMError("Cannot communicate with the local embedding model.") from None
+    vectors = result.get("embeddings")
+    if result.get("model") != model or not isinstance(vectors, list) or len(vectors) != len(texts):
+        raise LLMError("Unexpected model or embedding count.")
+    return vectors
+
+
 def generate_json(prompt: str, *, system_prompt: str = "") -> dict:
     """Send a single independent chat to an installed local model."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -68,15 +100,7 @@ def generate_json(prompt: str, *, system_prompt: str = "") -> dict:
 
     try:
         with closing(_connection()) as connection:
-            # Inspect raw tags before sending content, including Ollama's remote markers.
-            models = _request(connection, "/api/tags").get("models")
-            if not isinstance(models, list):
-                raise LLMError("Invalid Ollama model list.")
-            installed = next(
-                (m for m in models if isinstance(m, dict) and m.get("name") == model), None
-            )
-            if not installed or installed.get("remote_host") or installed.get("remote_model"):
-                raise LLMError("Configured model unavailable locally.")
+            _require_local_model(connection, model)
             result = _request(connection, "/api/chat", {
                 "model": model,
                 "messages": messages,

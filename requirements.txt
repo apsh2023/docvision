@@ -4,3 +4,4 @@ streamlit==1.65.0
 pytest==9.2.0
 # Python client only. The Ollama runtime and model are separate.
 ollama==0.6.5
+numpy==2.2.6
