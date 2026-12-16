@@ -198,9 +198,39 @@ def _overview(system: str, chunks: list[dict], warnings: list) -> list:
     return claims
 
 
+class PreparedEvidence:
+    """One upload's evidence and lazy indexes. Owned by a session or a single call."""
+
+    def __init__(self, document: dict, session_id: str | None):
+        self.document = document
+        self.original = chunk_document(document, session_id=session_id)
+        if len({c["page_number"] for c in self.original}) != document["page_count"]:
+            raise ChunkingError("Unreadable page. Check extraction before analysis.")
+        self.warnings = []
+        self.chunks = prepare_evidence(self.original, document["pages"], self.warnings)
+        self.scope = {key: self.original[0][key] for key in ("session_id", "document_id")}
+        self.semantic = self.lexical = None
+
+    def indexes(self) -> tuple[SemanticIndex, BM25Index]:
+        if self.semantic is None:
+            self.semantic = SemanticIndex(self.chunks)
+        if self.lexical is None:
+            self.lexical = BM25Index(self.chunks)
+        return self.semantic, self.lexical
+
+    def clear(self) -> None:
+        for index in (self.semantic, self.lexical):
+            if index is not None:
+                index.clear()
+        self.semantic = self.lexical = None
+        self.chunks = []
+        self.original = []
+        self.document = None
+
+
 def analyze_document(document: dict, *, mode: str = "summary", question: str = "",
-                     session_id: str | None = None) -> dict:
-    """Analyze one upload. Indexes are private to this call, including compound questions."""
+                     session_id: str | None = None, prepared: PreparedEvidence | None = None) -> dict:
+    """Reuse only the active upload's evidence. Standalone calls retain no indexes."""
     if mode not in ("summary", "key_information", "question"):
         return _error("Unsupported analysis mode.")
     if not isinstance(question, str) or (mode == "question") != bool(question.strip()):
@@ -219,20 +249,18 @@ def analyze_document(document: dict, *, mode: str = "summary", question: str = "
     else:
         queries = []
 
-    semantic = lexical = None
+    active = prepared
     try:
-        chunks = chunk_document(document, session_id=session_id)
-        if len({c["page_number"] for c in chunks}) != document["page_count"]:
-            return _error("Unreadable page. Check extraction before analysis.")
-        warnings = []
-        original = chunks
-        chunks = prepare_evidence(original, document["pages"], warnings)
-        scope = {key: chunks[0][key] for key in ("session_id", "document_id")}
+        if active is None:
+            active = PreparedEvidence(document, session_id)
+        elif active.document is not document or active.scope["session_id"] != session_id:
+            raise RetrievalError("Prepared evidence belongs to another upload.")
+        original, chunks, scope = active.original, active.chunks, active.scope
+        warnings = active.warnings.copy()
         selected = set()
         searches, claims, missing = [], [], []
         if queries:
-            semantic = SemanticIndex(chunks)
-            lexical = BM25Index(chunks)
+            semantic, lexical = active.indexes()
         for index, query in enumerate(queries):
             previous = queries[index - 1] if index and mode == "question" else ""
             follow_up = previous and re.search(r"\b(?:it|its|their|they|that)\b", query, re.I)
@@ -259,14 +287,14 @@ def analyze_document(document: dict, *, mode: str = "summary", question: str = "
             selected.update(c["chunk_id"] for c in evidence)
             claims = _overview(system, evidence, warnings)
     except (ChunkingError, RetrievalError) as exc:
+        if prepared is not None:
+            raise
         return _error(f"Retrieval failed: {exc}")
     except (llm_service.LLMError, ValueError) as exc:
         return _error(str(exc))
     finally:
-        if semantic is not None:
-            semantic.clear()
-        if lexical is not None:
-            lexical.clear()
+        if prepared is None and active is not None:
+            active.clear()
 
     status = "answered" if not missing else "partial_answer" if claims else "insufficient_information"
     limited = any(len(search["hits"]) < len(chunks) for search in searches)

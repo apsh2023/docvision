@@ -1,5 +1,61 @@
 # DocVision retrieval evaluation
 
+## Task 11 — Single-pass collaborative pipeline
+
+Use one `src.pipeline.DocumentPipeline` per user session. Call
+`prepare(path, override=None)` and check for `ready`. Pass the returned
+session ID to `analyze(session_id=..., mode="question", question=...)`.
+Use `summary` or `key_information` without question text. Export only on
+explicit request using `export("json", session_id=...)` or `markdown`.
+Call `clear()` at session end. Preparing a replacement invalidates the old
+handle even on failure. Use sequentially, not as a shared concurrent service.
+
+Ingestion and processing precede chunking and classification. Only the
+classification preview is sampled above 2,400 UTF-8 bytes. Classification
+errors produce an unknown type with a warning. Agent A retains prepared
+chunks and builds its indexes on first search. The validator and Agent B
+independently reconstruct evidence. No pipeline correction round, separate
+reviewer retrieval or automatic saving.
+
+Invalid citations stop before review. Release requires valid sources,
+consistent supported/partial review, no flagged claims or corrective feedback,
+successful metrics, Faithfulness 1 and positive Answer Relevancy, matching
+Agent B's existing checks. These are prototype rules, not calibrated accuracy
+guarantees. Verified partial covers only returned claims. Abstentions have
+no claims or metric scores. Limited evidence cannot prove absence.
+
+### Live local execution
+
+Run `.\.venv\Scripts\python.exe -B -m tests.evaluate_pipeline` with synthetic
+8I memo B. Docling prepared two pages and two chunks in 16.52 seconds including
+automatic classification as an investment memorandum. All five calls reused
+that session. Times below exclude preparation. No export ran.
+
+| Request | Decision | Sources | Faithfulness | Relevancy | Seconds |
+|---|---|---:|---:|---:|---:|
+| Cash at year-end | verified | 1 | 1.000 | 0.816 | 41.09 |
+| Royalty concentration and licensee name | verified_partial | 1 | 1.000 | 0.932 | 31.69 |
+| Who is the lender? | abstained | 0 | N/A | N/A | 10.77 |
+| Summary | verified | 8 | 1.000 | 0.579 | 37.70 |
+| Key information | verified | 6 | 1.000 | 0.601 | 35.14 |
+
+Page 2 supported GBP 410 thousand and the 38% share. The licensee name
+remained missing. The lender question produced no supported claim. Both
+overviews included proposed terms on page 1 and financial evidence on page 2.
+Counts are citation occurrences. One short known memo does not establish
+generalization. Broad overview relevancy scores are difficult to interpret.
+The existing model context budgets can withhold larger outputs.
+
+### Regression testing
+
+378 passed in 16.29 s including 24 pipeline tests. One existing upstream
+langchain-community deprecation warning. Controlled model responses and
+error injection tested invalid citations, unsupported claims, retrieval and
+inference failures, unavailable metrics, missed evidence and limited coverage.
+Tests also checked opt-in exports, stale handles, same-name uploads, index
+reuse, fresh validation and no correction calls. These negative cases were
+automated tests separate from the live observations.
+
 ## Task 10 — Independent Python source validation
 
 Call `validate_response(document, response, session_id=active_session)` in
